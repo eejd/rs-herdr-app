@@ -11,6 +11,7 @@
 
 use rquickjs::{Ctx, Result, loader::BuiltinResolver, loader::ModuleLoader};
 
+mod abort;
 mod connect;
 mod console;
 mod fetch;
@@ -70,5 +71,6 @@ pub(super) fn install(ctx: &Ctx<'_>) -> Result<()> {
     console::install(ctx)?;
     super::sandbox::install_process(ctx)?;
     fetch::install(ctx)?;
+    abort::install(ctx)?;
     Ok(())
 }

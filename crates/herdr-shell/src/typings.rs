@@ -4042,6 +4042,22 @@ interface ShellFetchOptions {
   headers?: Record<string, string>;
   body?: string | Uint8Array;
 }
+interface AbortEvent { readonly type: "abort"; readonly target: AbortSignal; readonly currentTarget: AbortSignal }
+declare class AbortSignal {
+  private constructor();
+  readonly aborted: boolean;
+  readonly reason: unknown;
+  onabort: ((event: AbortEvent) => void) | null;
+  throwIfAborted(): void;
+  addEventListener(type: "abort", listener: (event: AbortEvent) => void, options?: { once?: boolean }): void;
+  removeEventListener(type: "abort", listener: (event: AbortEvent) => void): void;
+  dispatchEvent(event: AbortEvent): boolean;
+  static abort(reason?: unknown): AbortSignal;
+}
+declare class AbortController {
+  readonly signal: AbortSignal;
+  abort(reason?: unknown): void;
+}
 declare function fetch(url: string, options?: ShellFetchOptions): Promise<ShellFetchResponse>;
 declare const process: typeof import("process").default;
 "#;
