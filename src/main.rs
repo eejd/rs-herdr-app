@@ -154,13 +154,7 @@ fn main() {
 
     #[cfg(target_os = "macos")]
     core_bin::fill_path();
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
-                // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
-                .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into()),
-        )
-        .init();
+    init_logging();
 
     update::leave_install_folder();
     // A first start sizes the app to the screen and the system's text size.
@@ -283,4 +277,32 @@ pub fn open_main(core: std::sync::Arc<hc::Core>, requests: async_channel::Receiv
             cx.open_window(options, |window, cx| cx.new(|cx| window::AppWindow::new(core, requests, window, cx)))
                 .expect("cannot open the Herdr window");
             cx.activate(true);
+}
+
+/// The log filter: `HERDR_APP_LOG`, or the default that keeps app, shell and JS console logs at info.
+fn log_filter() -> tracing_subscriber::EnvFilter {
+    tracing_subscriber::EnvFilter::try_from_env("HERDR_APP_LOG")
+        // Keep gpui_shell=info for JS console logs (SCRIPT_TARGET = "gpui_shell::script").
+        .unwrap_or_else(|_| "warn,herdr_app=info,herdr_shell=info,gpui_shell=info".into())
+}
+
+/// Logs go to standard output, as before. With the `oslog` feature the same events also go to
+/// macOS unified logging (subsystem `dev.herdr.app`, category `app`), which the system persists
+/// and ages out itself, so there is no log file to rotate:
+///   log show --last 1h --predicate 'subsystem == "dev.herdr.app"'
+///   log stream --predicate 'subsystem == "dev.herdr.app"'
+/// Messages are recorded as public text. The system keeps debug and info entries in memory only;
+/// `sudo log config --subsystem dev.herdr.app --mode persist:debug` persists them.
+fn init_logging() {
+    #[cfg(not(feature = "oslog"))]
+    tracing_subscriber::fmt().with_env_filter(log_filter()).init();
+    #[cfg(feature = "oslog")]
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        tracing_subscriber::registry()
+            .with(log_filter())
+            .with(tracing_subscriber::fmt::layer())
+            .with(tracing_oslog::OsLogger::new("dev.herdr.app", "app"))
+            .init();
+    }
 }
