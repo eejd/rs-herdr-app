@@ -32,11 +32,16 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tracing-oslog = { version = "0.3", optional = true }
 unicode-bidi = "0.3.18"
 fancy-regex = "0.19"
 regex = "1"
 notify = "7"
 sha2 = "0.10"
+
+[features]
+# Also send log events to macOS unified logging (Console.app, `log show`).
+oslog = ["dep:tracing-oslog"]
 
 [[test]]
 name = "shot_pixels"
