@@ -1113,6 +1113,9 @@ pub(crate) fn run_blocking(command: &str, args: &[String], cwd: Option<String>, 
         c.args(args).current_dir(cwd.map(PathBuf::from).unwrap_or_else(home));
         c
     };
+    if command == "hc" {
+        crate::core_bin::apply_launchd_domain(&mut cmd);
+    }
     // Only distro listings use wsl.exe's legacy UTF-16 output. Guest programs
     // return their own bytes, including legitimate UTF-8 NULs and CRLFs.
     let wsl_list = wsl_host && args.first().is_some_and(|a| a == "--list" || a == "-l");
