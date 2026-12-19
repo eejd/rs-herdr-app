@@ -43,13 +43,19 @@ pub fn command() -> Command {
     } else {
         crate::spawn::command(bin)
     };
+    apply_launchd_domain(&mut cmd);
+    cmd
+}
+
+/// Passes the saved macOS core launch domain to an `hc` command.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub fn apply_launchd_domain(cmd: &mut Command) {
     #[cfg(target_os = "macos")]
     if crate::wsl::active().is_none()
         && let Some(domain) = crate::settings::saved_person().and_then(|person| person.core_launch_domain)
     {
         cmd.env("HC_LAUNCHD_DOMAIN", domain);
     }
-    cmd
 }
 
 /// Uses this core from now on, and puts its folder on PATH ahead of any
