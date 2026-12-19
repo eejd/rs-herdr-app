@@ -958,6 +958,11 @@ What's about the user, never a look:
   then Restart (or run `app.restart`). The app and `appHome()` stay on Windows.
   Setup can install `hc` in the distro or continue without WSL. Herdr keeps the
   distro running after the window closes and releases it when you switch environments.
+- `core_launch_domain`: macOS only. `"gui"` (default) or `"user"` sets the
+  launchd domain for new herdr-core starts; `"user"` is the background
+  `user/<uid>` domain, which survives GUI logout/login. Passed to `hc` as
+  `HC_LAUNCHD_DOMAIN`, overriding `config.toml`. Read when a core starts;
+  existing cores keep their domain until restarted.
 - `worktrees`: `{ "directory": "~/Developer/worktrees" }` sets where the shipped
   New worktree dialog creates checkouts: `<directory>/<repo>/<branch>` (branch
   slashes become dashes). Default: `~/.herdr/worktrees`. Use an absolute path or

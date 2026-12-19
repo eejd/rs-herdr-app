@@ -37,11 +37,19 @@ pub fn path() -> PathBuf {
 /// A command that runs the active `herdr-core` (on the host or inside WSL).
 pub fn command() -> Command {
     let bin = path();
-    if crate::wsl::active().is_some() {
+    #[allow(unused_mut)]
+    let mut cmd = if crate::wsl::active().is_some() {
         crate::wsl::command(bin, None)
     } else {
         crate::spawn::command(bin)
+    };
+    #[cfg(target_os = "macos")]
+    if crate::wsl::active().is_none()
+        && let Some(domain) = crate::settings::saved_person().and_then(|person| person.core_launch_domain)
+    {
+        cmd.env("HC_LAUNCHD_DOMAIN", domain);
     }
+    cmd
 }
 
 /// Uses this core from now on, and puts its folder on PATH ahead of any
@@ -574,5 +582,55 @@ mod tests {
         let root = bin_dirs("empty", &[("core", &["herdr-core", "hc"])]);
         let path = path_for_core(std::ffi::OsStr::new(""), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(root.join("core").into_os_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn command_sets_the_core_launch_domain_from_settings() {
+        const CHILD: &str = "HERDR_TEST_CORE_LAUNCH_DOMAIN";
+        const EXPECT: &str = "HERDR_TEST_CORE_LAUNCH_DOMAIN_EXPECT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-core-domain-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for (index, (settings, expected)) in [
+                (r#"{"core_launch_domain":"user"}"#, Some("user")),
+                (r#"{"core_launch_domain":"gui"}"#, Some("gui")),
+                (r#"{}"#, None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let home = root.join(format!("case-{index}"));
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(home.join("settings.json"), settings).unwrap();
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "core_bin::tests::command_sets_the_core_launch_domain_from_settings", "--nocapture"])
+                    .env(CHILD, "1")
+                    .env(EXPECT, expected.unwrap_or("unset"))
+                    .env("HERDR_APP_HOME", &home)
+                    .env_remove("HC_LAUNCHD_DOMAIN")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let expected = std::env::var(EXPECT).unwrap();
+        let cmd = command();
+        let domain =
+            cmd.get_envs().filter(|(key, _)| *key == std::ffi::OsStr::new("HC_LAUNCHD_DOMAIN")).last().and_then(
+                |(_, value)| value,
+            );
+        if expected == "unset" {
+            assert_eq!(domain, None);
+        } else {
+            assert_eq!(domain, Some(std::ffi::OsStr::new(expected.as_str())));
+        }
     }
 }

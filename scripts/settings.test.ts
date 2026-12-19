@@ -388,3 +388,23 @@ test("Settings saves Windows as no distro", async () => {
   expect(view.person).toEqual({ font: "Geist" });
   expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist" });
 });
+
+test("Settings saves the macOS core launch domain and keeps what else settings.json holds", async () => {
+  resetDisk('{"font":"Geist"}');
+  const view = new Settings();
+  view.person = { font: "Geist" };
+  record = true;
+  platform = "macos";
+  try {
+    const tree = view.keyboard({}, {});
+    expect(Array.from(renderedItems(tree)).some((item) => typeof item === "string" && item.includes("Core launch domain (macOS)"))).toBe(true);
+    const user = control(tree, "st-domain-user");
+    expect(user?.click).toBeFunction();
+    await settled((cx) => user!.click!(null, cx));
+  } finally {
+    record = false;
+    platform = "linux";
+  }
+  expect(view.person).toEqual({ font: "Geist", core_launch_domain: "user" });
+  expect(JSON.parse(disk.raw!)).toEqual({ font: "Geist", core_launch_domain: "user" });
+});
