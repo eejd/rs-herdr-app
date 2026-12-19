@@ -669,7 +669,37 @@ export default class Settings extends View {
       .child(this.group(t, "Size and fonts", typography));
   }
 
-  keyboard(t) {
+  coreLaunchDomainPicker(t, cx) {
+    const domains = [
+      ["gui", "gui (default)"],
+      ["user", "user"],
+    ];
+    const now = this.person.core_launch_domain ?? "gui";
+    return h_flex()
+      .p(2)
+      .gap(2)
+      .rounded(8)
+      .border_1()
+      .border_color(t.border)
+      .bg(t.background)
+      .children(
+        domains.map(([value, label]) =>
+          div()
+            .id(`st-domain-${value}`)
+            .px(12)
+            .py(4)
+            .rounded(6)
+            .text_size(13)
+            .cursor_pointer()
+            .when(now === value, (el) => el.bg(t.raised).text_color(t.foreground).border_1().border_color(t.border))
+            .when(now !== value, (el) => el.text_color(t.muted).hover((s) => s.text_color(t.foreground)))
+            .on_click((_e, cx) => this.change((p) => { p.core_launch_domain = value; }, cx))
+            .child(label),
+        ),
+      );
+  }
+
+  keyboard(t, cx) {
     const choices = [
       ["auto", "Automatic (Alt on US keyboards)"],
       ["on", "Alt"],
@@ -694,7 +724,18 @@ export default class Settings extends View {
         .child(div().text_color(on ? t.accent : t.muted).child(on ? "◉" : "○"))
         .child(div().text_size(13.5).text_color(t.foreground).child(label));
     });
-    return this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters.");
+    return v_flex()
+      .w_full()
+      .gap(26)
+      .child(this.group(t, "Option key", rows, "Use Option for terminal shortcuts or to type accents and special characters."))
+      .child(this.group(t, "Core launch domain (macOS)", [
+        this.row(
+          t,
+          "New cores start in",
+          "The background user domain survives GUI logout/login; gui is the current session.",
+          this.coreLaunchDomainPicker(t, cx),
+        ),
+      ], "Saved for the next core start; existing cores keep their domain until restarted."));
   }
 
   // Machines -------------------------------------------------------------
@@ -1203,7 +1244,7 @@ export default class Settings extends View {
                     this.section === "look"
                       ? this.look(t, cx)
                       : this.section === "keyboard"
-                        ? this.keyboard(t)
+                        ? this.keyboard(t, cx)
                       : this.section === "machines"
                         ? this.machines(t)
                       : this.section === "alerts"

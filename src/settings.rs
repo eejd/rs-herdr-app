@@ -376,6 +376,10 @@ pub struct Person {
     /// Windows only: the WSL distribution that runs "This computer" (wsl.rs).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub wsl: Option<String>,
+    /// macOS: launchd domain for new herdr-core starts.
+    /// "gui" (default) or "user" (background; survives logout/login).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub core_launch_domain: Option<String>,
     /// Fonts for layouts that don't set their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub font: Option<String>,
@@ -471,6 +475,7 @@ impl Default for Person {
             sounds: Sounds::default(),
             core: None,
             wsl: None,
+            core_launch_domain: None,
             font: None,
             font_size: None,
             font_weight: None,
@@ -742,6 +747,12 @@ pub fn load_person() -> Result<Person, String> {
     parse_person(&text)
 }
 
+/// Reads settings.json without creating it; None when it is absent or unusable.
+pub fn saved_person() -> Option<Person> {
+    let text = std::fs::read_to_string(path()).ok()?;
+    parse_person(&text).ok()
+}
+
 #[derive(Default, Deserialize)]
 pub struct ConnectionChoices {
     pub wsl: Option<String>,
@@ -766,6 +777,12 @@ fn normalize_wsl(wsl: Option<String>) -> Option<String> {
 fn parse_person(text: &str) -> Result<Person, String> {
     let mut person: Person = serde_json::from_str(text).map_err(|e| e.to_string())?;
     person.wsl = normalize_wsl(person.wsl);
+    if let Some(domain) = person.core_launch_domain.as_mut() {
+        *domain = domain.trim().to_owned();
+        if !matches!(domain.as_str(), "gui" | "user") {
+            return Err(format!("core_launch_domain {domain:?}: use \"gui\" or \"user\""));
+        }
+    }
     if !(ZOOM_MIN..=ZOOM_MAX).contains(&person.zoom) {
         return Err(format!("zoom {} is outside {ZOOM_MIN}..{ZOOM_MAX}", person.zoom));
     }
@@ -1277,7 +1294,7 @@ mod tests {
     /// settings.json key.
     #[test]
     fn the_guide_explains_every_setting() {
-        let all = Person { core: Some(String::new()), wsl: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
+        let all = Person { core: Some(String::new()), wsl: Some(String::new()), core_launch_domain: Some(String::new()), font: Some(String::new()), font_size: Some(1.0), font_weight: Some(400), font_weight_bold: Some(700), ui_font: Some(String::new()), telemetry: false, clipboard_write: false, copy_on_select: false, appearance: Appearance::Light, theme: Some(crate::layout::ThemeChoice::One(String::new())), colors: [("text".into(), String::new())].into(), layouts: serde_json::json!({"example":{"compact":true}}), ..Person::default() };
         let keys: Vec<String> = serde_json::to_value(&all).unwrap().as_object().unwrap().keys().cloned().collect();
         let guide = include_str!("../defaults/AGENTS.md");
         let section = guide.split("## The person").nth(1).and_then(|s| s.split("\n## ").next()).unwrap_or_default();
@@ -1292,5 +1309,28 @@ mod tests {
         let choices = super::parse_connection_choices(settings).unwrap();
         assert_eq!(choices.wsl.as_deref(), Some("Ubuntu"));
         assert_eq!(choices.core.as_deref(), Some("/opt/herdr/hc"));
+    }
+
+    #[test]
+    fn core_launch_domain_defaults_unset_round_trips_and_rejects_invalid_values() {
+        let default: Person = serde_json::from_str("{}").unwrap();
+        assert_eq!(default.core_launch_domain, None);
+        assert!(serde_json::to_value(&default).unwrap().get("core_launch_domain").is_none());
+        for value in ["gui", "user"] {
+            let person: Person = serde_json::from_value(serde_json::json!({"core_launch_domain": value})).unwrap();
+            assert_eq!(person.core_launch_domain.as_deref(), Some(value));
+            assert_eq!(serde_json::to_value(&person).unwrap()["core_launch_domain"], value);
+        }
+        let mut person = default;
+        person.core_launch_domain = Some("user".into());
+        let text = person_text(&person, "{}").unwrap();
+        assert_eq!(serde_json::from_str::<Person>(&text).unwrap().core_launch_domain.as_deref(), Some("user"));
+        let trimmed = super::parse_person(r#"{"core_launch_domain":" user "}"#).unwrap();
+        assert_eq!(trimmed.core_launch_domain.as_deref(), Some("user"));
+        for bad in [r#"{"core_launch_domain":"nonsense"}"#, r#"{"core_launch_domain":""}"#] {
+            let error = super::parse_person(bad).unwrap_err();
+            assert!(error.contains("core_launch_domain"), "{error}");
+            assert!(super::validated_person_map(bad).is_err());
+        }
     }
 }
