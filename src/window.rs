@@ -2852,6 +2852,123 @@ impl AppWindow {
         here.or_else(|| p.map(|p| p.folder.clone())).unwrap_or_else(home)
     }
 
+    // ---- a space's saved folder -------------------------------------------
+
+    /// `space.folder`: without a folder, asks the person for one; with one,
+    /// checks it on the space's machine, then saves it.
+    fn space_folder(&mut self, args: &Value, person: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !person {
+            return self.fail("space.folder must be used from the Herdr window");
+        }
+        let text = |k: &str| match args.get(k) {
+            None | Some(Value::Null) => Ok(None),
+            Some(Value::String(s)) => Ok(Some(s.clone())),
+            Some(_) => Err(format!("space.folder {k} is a string")),
+        };
+        let (id, folder, expected) = match (text("id"), text("folder"), text("expected")) {
+            (Ok(id), Ok(folder), Ok(expected)) => (id, folder, expected),
+            (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return self.fail(e),
+        };
+        let space = match &id {
+            Some(id) => self.model.space(id),
+            None => self.model.active_space(),
+        };
+        let Some(space) = space else { return self.fail(id.map_or_else(|| "no space".into(), |id| format!("no space {id:?}"))) };
+        let (id, machine, old) = (space.id.clone(), space.machine.clone(), space.folder.clone());
+        if let Err(error) = self.require_document(machine.as_deref()) {
+            return self.fail(error);
+        }
+        let Some(folder) = folder else {
+            let overlay = format!("space-folder:{id}");
+            if !self.overlays.iter().any(|o| o.id == overlay) {
+                let spec = json!({ "mod": "prompt", "kind": "dialog", "width": 380, "props": {
+                    "title": "Change space folder", "label": "Folder", "field": "folder", "value": old,
+                    "hint": format!("Enter an absolute folder path on {}.", machine.as_deref().unwrap_or("this computer")),
+                    "browse": machine.is_none(),
+                    "command": { "name": "space.folder", "args": { "id": id, "expected": old } } } });
+                self.open_overlay(overlay, spec, window, cx);
+            }
+            return;
+        };
+        if expected.is_some_and(|expected| expected != old) {
+            return self.fail(FOLDER_CHANGED);
+        }
+        if folder.trim().is_empty() {
+            return self.fail("Enter an absolute folder path.");
+        }
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let (on, path) = (machine.clone(), folder.clone());
+            let checked = cx.background_executor().spawn(async move {
+                check_replacement_folder(&path, space_folder_probe(&core, on.as_deref(), Some(&path)))
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if generation != this.core_generation { return; }
+                this.finish_space_folder(&id, machine.as_deref(), &old, folder, checked, window, cx);
+            });
+        }).detach();
+    }
+
+    /// Saves a checked replacement folder, unless the space moved on meanwhile.
+    fn finish_space_folder(&mut self, id: &str, machine: Option<&str>, old: &str, folder: String, checked: Result<(), String>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draining || self.model.space(id).is_none_or(|s| s.machine.as_deref() != machine) {
+            return;
+        }
+        let result = self.require_document(machine).and_then(|()| {
+            let space = self.model.space_mut(id).expect("checked above");
+            if space.folder != old {
+                return Err(FOLDER_CHANGED.into());
+            }
+            checked?;
+            space.folder = folder;
+            Ok(())
+        });
+        match result {
+            Ok(()) => {
+                self.sync(window, cx);
+                self.flush_documents(false, window, cx);
+            }
+            Err(error) => self.command_error("space.folder", &error, window, cx),
+        }
+    }
+
+    /// After a launch in `space`'s saved `folder` failed to spawn: asks its
+    /// machine whether the folder is what's missing, and offers to replace it.
+    fn check_saved_folder(&mut self, space: &str, folder: String, window: &Window, cx: &mut Context<Self>) {
+        let generation = self.core_generation;
+        let core = self.core.clone();
+        let machine = self.machine_of(space);
+        let id = space.to_owned();
+        cx.spawn_in(window, async move |this, cx| {
+            let (on, path) = (machine.clone(), folder.clone());
+            let unavailable = cx.background_executor().spawn(async move {
+                let on = on.as_deref();
+                folder_unavailable(space_folder_probe(&core, on, Some(&path)), || space_folder_probe(&core, on, None))
+            }).await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                if unavailable && generation == this.core_generation {
+                    this.offer_space_folder(&id, machine.as_deref(), &folder, window, cx);
+                }
+            });
+        }).detach();
+    }
+
+    fn offer_space_folder(&mut self, id: &str, machine: Option<&str>, folder: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.draining || self.require_document(machine).is_err() {
+            return;
+        }
+        let Some(space) = self.model.space(id).filter(|s| s.machine.as_deref() == machine && s.folder == folder) else { return };
+        let overlay = format!("space-folder-unavailable:{id}");
+        if self.overlays.iter().any(|o| o.id == overlay) {
+            return;
+        }
+        let body = format!("Choose a replacement folder for {}.", self.model.space_name(space, &home()));
+        let spec = json!({"kind":"toast", "notification":{"title":"Space folder unavailable", "body":body, "level":"warning",
+            "action":{"name":"space.folder", "args":{"id":id}}}});
+        self.open_overlay(overlay, spec, window, cx);
+    }
+
     /// The machine a space's terminals run on, None for this one.
     fn require_document(&self, machine: Option<&str>) -> Result<(), String> {
         match self.documents.get(machine.unwrap_or("")) {
@@ -2871,18 +2988,35 @@ impl AppWindow {
     /// Starts a terminal for `space`, on `on` (another machine) or here. An
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
-    fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window) -> Result<(String, String), String> {
+    ///
+    /// `repair`, for a person's launch: when the space's saved folder fails to
+    /// spawn, check it and offer to replace it.
+    fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window, repair: Option<&mut Context<Self>>) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0" });
-        let (addr, cwd) = run_following_folder(cwd, follow, on, |cwd| match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
-            // An agent on a machine without `sh` (Windows): in its PowerShell instead.
-            Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
-                self.core.run(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+        let repair = repair.filter(|_| follow && !cwd.is_empty() && self.model.space(space).is_some_and(|s| s.folder == cwd && s.machine.as_deref() == on))
+            .map(|cx| (cx, cwd.clone()));
+        let mut first = true;
+        let mut saved_folder_failed = false;
+        let started = run_following_folder(cwd, follow, on, |cwd| {
+            let result = match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
+                // An agent on a machine without `sh` (Windows): in its PowerShell instead.
+                Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
+                    self.core.run(Self::powershell_argv(&argv), cwd, labels.clone(), on, size, crate::terminal::initial_display(window))
+                }
+                r => r,
+            };
+            if std::mem::take(&mut first) {
+                saved_folder_failed = result.as_ref().is_err_and(definite_spawn_failure);
             }
-            r => r,
-        })
-        .map_err(|e| format!("cannot start a terminal: {e:#}"))?;
+            result
+        });
+        // Before the error returns: the retry in home can fail too.
+        if saved_folder_failed && let Some((cx, folder)) = repair {
+            self.check_saved_folder(space, folder, window, cx);
+        }
+        let (addr, cwd) = started.map_err(|e| format!("cannot start a terminal: {e:#}"))?;
         self.born.borrow_mut().insert(addr.clone(), Instant::now());
         // Follow the launch folder until the first live folder report arrives.
         if !cwd.is_empty() {
@@ -2930,7 +3064,7 @@ impl AppWindow {
         let folder = folder.or_else(here).unwrap_or_else(|| if on.is_some() { String::new() } else { home() });
         let (space, ctx, pane) = (self.model.fresh_id_on("sp", on), self.model.fresh_id_on("tb", on), self.model.fresh_id_on("p", on));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window)?;
+        let (addr, folder) = self.spawn(Self::agent_argv(argv.clone(), task, on).or(argv), folder, follow, &space, &ctx, on, size, window, None)?;
         let ctx_name = ctx_name.map(str::trim).unwrap_or_default();
         let tab = Tab::new(&ctx, ctx_name, &pane, &addr);
         if focus { self.model.add_space(&space, name.trim(), &folder, tab) } else { self.model.add_space_unshown(&space, name.trim(), &folder, tab) }
@@ -2941,7 +3075,7 @@ impl AppWindow {
     }
 
     /// A tab in a space (default: the shown one), shown at once unless focus is false.
-    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window) -> Result<Value, String> {
+    fn new_tab(&mut self, space: Option<String>, name: &str, folder: Option<String>, argv: Option<Vec<String>>, task: Option<&str>, focus: bool, window: &Window, repair: Option<&mut Context<Self>>) -> Result<Value, String> {
         let space = space.or_else(|| self.model.active_space().map(|p| p.id.clone())).ok_or("no space yet: make one first (space.new)")?;
         if self.model.space(&space).is_none() {
             return Err(format!("no space {space:?}"));
@@ -2951,7 +3085,7 @@ impl AppWindow {
         let on = self.machine_of(&space);
         let (ctx, pane) = (self.model.fresh_id_on("tb", on.as_deref()), self.model.fresh_id_on("p", on.as_deref()));
         let size = self.initial_size(&Tab::new(&ctx, "", &pane, "").root, &pane, window);
-        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, _) = self.spawn(Self::agent_argv(argv.clone(), task, on.as_deref()).or(argv), folder, follow, &space, &ctx, on.as_deref(), size, window, repair)?;
         self.add_new_tab(&space, Tab::new(&ctx, name.trim(), &pane, &addr), focus);
         Ok(json!({ "space": space, "tab": ctx, "terminal": addr }))
     }
@@ -2982,7 +3116,7 @@ impl AppWindow {
         Ok(json!({ "space": space, "tab": ctx, "pane": pane }))
     }
 
-    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window) -> Result<Value, String> {
+    fn split(&mut self, pane: Option<String>, axis: Axis, argv: Option<Vec<String>>, folder: Option<String>, window: &Window, repair: Option<&mut Context<Self>>) -> Result<Value, String> {
         let target = pane.or_else(|| self.model.focused_pane()).ok_or("no pane to split")?;
         let (Some(p), Some(c)) = (self.model.space_of(&target), self.model.tab_of(&target)) else { return Err(format!("no pane {target:?}")) };
         let (space, ctx, fallback) = (p.id.clone(), c.id.clone(), p.folder.clone());
@@ -2996,7 +3130,7 @@ impl AppWindow {
         root.split(&target, axis, Node::block(new.clone(), Content::Terminal { terminal: String::new() }), "initial-size".into());
         let size = self.model.active_tab().filter(|tab| tab.id == ctx)
             .and_then(|_| self.initial_size(&root, &new, window));
-        let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window)?;
+        let (addr, _) = self.spawn(argv, cwd, follow, &space, &ctx, on.as_deref(), size, window, repair)?;
         self.model.split(&target, axis, &new, &addr);
         Ok(json!({ "pane": new, "terminal": addr }))
     }
@@ -3422,6 +3556,7 @@ impl AppWindow {
                 let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
                 p.name = name.trim().to_owned();
             }
+            "space.folder" => self.space_folder(a, person, window, cx),
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
                 if !self.model.move_space(id, i as usize) { return self.fail(format!("no space {id:?}")); }
@@ -3453,7 +3588,7 @@ impl AppWindow {
                     None if person && a.get("space").is_none() && self.model.active_space().is_none() => {
                         self.new_space("", Self::owned(a, "folder"), Some(name), Self::argv(a), Self::arg(a, "task"), None, focus, window)
                     }
-                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window),
+                    None => self.new_tab(Self::owned(a, "space"), name, Self::owned(a, "folder"), Self::argv(a), Self::arg(a, "task"), focus, window, person.then_some(&mut *cx)),
                 };
                 self.answer(r);
             }
@@ -3531,7 +3666,7 @@ impl AppWindow {
                 };
                 let r = match Self::owned(a, "mod") {
                     Some(name) => self.split_mod(Self::owned(a, "pane"), axis, name, a.get("props").cloned().unwrap_or(Value::Null)),
-                    None => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window),
+                    None => self.split(Self::owned(a, "pane"), axis, Self::argv(a), None, window, person.then_some(&mut *cx)),
                 };
                 self.answer(r);
             }
@@ -3617,13 +3752,13 @@ impl AppWindow {
             "terminal.open" => {
                 let argv = Self::argv(a);
                 let r = match Self::arg(a, "place").unwrap_or("tab") {
-                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), window),
-                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), window),
+                    "right" => self.split(None, Axis::Row, argv, Self::owned(a, "folder"), window, person.then_some(&mut *cx)),
+                    "down" => self.split(None, Axis::Column, argv, Self::owned(a, "folder"), window, person.then_some(&mut *cx)),
                     _ => {
                         let name = Self::owned(a, "name")
                             .or_else(|| argv.as_ref().and_then(|v| v.first()).map(|p| p.rsplit('/').next().unwrap_or(p).to_owned()))
                             .unwrap_or_else(|| "shell".into());
-                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window)
+                        self.new_tab(None, &name, Self::owned(a, "folder"), argv, None, true, window, person.then_some(&mut *cx))
                     }
                 };
                 self.answer(r);
@@ -5886,19 +6021,92 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
     }
 }
 
+const FOLDER_CHANGED: &str = "The space folder changed elsewhere. Open the chooser again.";
+
 /// A failed implicit folder gets one retry in the machine's home, without local probes.
 fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
     let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
     let address = match result {
         // A missing folder and a missing program both report spawn_failed. The holder's
         // timeout may still create a terminal, so never retry that ambiguous outcome.
-        Err(e) if follow && !folder.is_empty() && crate::hc::error_kind(&e) == Some("spawn_failed") && !format!("{e:#}").contains("the holder did not answer") => {
+        Err(e) if follow && !folder.is_empty() && definite_spawn_failure(&e) => {
             folder = if on.is_some() { String::new() } else { home() };
             run(Some(folder.clone()).filter(|f| !f.is_empty()))?
         }
         result => result?,
     };
     Ok((address, folder))
+}
+
+fn definite_spawn_failure(error: &anyhow::Error) -> bool {
+    crate::hc::error_kind(error) == Some("spawn_failed") && !format!("{error:#}").contains("the holder did not answer")
+}
+
+/// Runs a bare `cd` in `folder` (none: wherever it starts) with the shell of the
+/// core that owns `machine`. It prints nothing on POSIX (`cd` to the probe's
+/// `HOME`) and the current folder under Windows `cmd.exe`.
+fn space_folder_probe(core: &crate::hc::Core, machine: Option<&str>, folder: Option<&str>) -> anyhow::Result<Value> {
+    let mut params = json!({ "line": "cd", "env": { "HOME": "." }, "timeout": 2.0 });
+    if let Some(machine) = machine {
+        params["on"] = json!(machine);
+    }
+    if let Some(folder) = folder {
+        params["cwd"] = json!(folder);
+    }
+    core.call_timeout("machine.exec", params, Duration::from_secs(3))
+}
+
+/// What a successful probe printed, without its line ending.
+fn probe_output(response: &Value) -> Result<Vec<u8>, String> {
+    use base64::Engine as _;
+    if response["timed_out"].as_bool() != Some(false) || response["code"].as_i64() != Some(0) {
+        return Err("The folder check did not succeed.".into());
+    }
+    let mut out = response["stdout"].as_str()
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .ok_or("The folder check returned no readable output.")?;
+    while matches!(out.last(), Some(b'\r' | b'\n')) {
+        out.pop();
+    }
+    Ok(out)
+}
+
+/// Whether an absolute Windows path is a UNC one; None when it isn't absolute.
+/// Bytes: a Windows core's output need not be UTF-8.
+fn windows_absolute(path: &[u8]) -> Option<bool> {
+    let separator = |b: &u8| matches!(b, b'/' | b'\\');
+    match path {
+        [drive, b':', s, ..] if drive.is_ascii_alphabetic() && separator(s) => Some(false),
+        [a, b, rest @ ..] if separator(a) && separator(b) => {
+            let mut parts = rest.split(separator);
+            let server = parts.next().is_some_and(|p| !p.is_empty());
+            let share = parts.next().is_some_and(|p| !p.is_empty());
+            (server && share).then_some(true)
+        }
+        _ => None,
+    }
+}
+
+/// Whether `folder`, probed with `response`, can be a space's folder. The
+/// probe's output says which path grammar the owning machine has.
+fn check_replacement_folder(folder: &str, response: anyhow::Result<Value>) -> Result<(), String> {
+    let out = probe_output(&response.map_err(|e| format!("Cannot use that folder: {e:#}"))?)?;
+    let absolute = || "Enter an absolute folder path.".to_owned();
+    if out.is_empty() {
+        return if folder.starts_with('/') { Ok(()) } else { Err(absolute()) };
+    }
+    let cwd_unc = windows_absolute(&out).ok_or("The folder check returned unexpected output.")?;
+    if windows_absolute(folder.as_bytes()).ok_or_else(absolute)? && !cwd_unc {
+        return Err("That machine's command shell cannot use a network (UNC) folder.".into());
+    }
+    Ok(())
+}
+
+/// Whether the probe of a saved folder, against one without a folder, shows the
+/// folder is what's missing (not the core or its shell).
+fn folder_unavailable(saved: anyhow::Result<Value>, control: impl FnOnce() -> anyhow::Result<Value>) -> bool {
+    saved.is_err_and(|e| crate::hc::error_kind(&e) == Some("spawn_failed"))
+        && control().is_ok_and(|v| probe_output(&v).is_ok())
 }
 
 fn new_space_machine(args: &Value, person: bool, model: &Model) -> Option<String> {
@@ -6487,6 +6695,108 @@ mod tests {
         let error = super::run_following_folder("deleted".into(), true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
         assert_eq!(calls, 2);
         assert!(error.to_string().contains("second"));
+    }
+
+    fn probed(stdout: &[u8]) -> anyhow::Result<serde_json::Value> {
+        use base64::Engine as _;
+        Ok(serde_json::json!({"code": 0, "timed_out": false, "stdout": base64::engine::general_purpose::STANDARD.encode(stdout)}))
+    }
+
+    fn spawn_failed() -> anyhow::Result<serde_json::Value> {
+        Err(anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": "no such folder", "data": {"kind": "spawn_failed"}}))).context("machine.exec"))
+    }
+
+    #[test]
+    fn space_folder_replacements_follow_the_owning_machines_paths() {
+        let check = super::check_replacement_folder;
+        for folder in ["/srv/new folder", "/srv/a&b", "/"] {
+            assert_eq!(check(folder, probed(b"")), Ok(()), "{folder}");
+        }
+        for folder in ["relative", "~", "~/x", r"C:\x"] {
+            assert!(check(folder, probed(b"")).is_err(), "{folder}");
+        }
+        for folder in [r"C:\new folder & more", "d:/x", r"\\server\share", "//server/share/x"] {
+            // A UNC cwd came back as itself; a drive one can't vouch for UNC.
+            let cwd: &[u8] = if folder.starts_with(['\\', '/']) { b"\\\\server\\share\r\n" } else { b"C:\\new\r\n" };
+            assert_eq!(check(folder, probed(cwd)), Ok(()), "{folder}");
+        }
+        for folder in ["relative", "C:x", r"\x", "/x", r"\\server", r"\\server\", "~"] {
+            assert!(check(folder, probed(b"C:\\Users\r\n")).is_err(), "{folder}");
+        }
+        assert!(check(r"\\server\share", probed(b"C:\\Windows\r\n")).unwrap_err().contains("UNC"));
+        // Native, not UTF-8: only the ASCII structure is read.
+        assert_eq!(check(r"C:\x", probed(b"C:\\\x82\xa0\r\n")), Ok(()));
+        assert_eq!(check(r"\\s\h", probed(b"\\\\\x82\\\xa0\r\n")), Ok(()));
+        assert!(check("/x", probed(b"something else")).is_err());
+        for failed in [
+            serde_json::json!({"code": 1, "timed_out": false, "stdout": ""}),
+            serde_json::json!({"code": 0, "timed_out": true, "stdout": ""}),
+            serde_json::json!({"code": null, "timed_out": true, "stdout": ""}),
+            serde_json::json!({}),
+        ] {
+            assert!(check("/x", Ok(failed.clone())).is_err(), "{failed}");
+        }
+        assert!(check("/x", spawn_failed()).unwrap_err().contains("no such folder"));
+    }
+
+    #[test]
+    fn space_folder_is_unavailable_only_with_a_healthy_control() {
+        assert!(super::folder_unavailable(spawn_failed(), || probed(b"")));
+        assert!(!super::folder_unavailable(spawn_failed(), spawn_failed));
+        assert!(!super::folder_unavailable(spawn_failed(), || Ok(serde_json::json!({"code": 0, "timed_out": true, "stdout": ""}))));
+        assert!(!super::folder_unavailable(spawn_failed(), || Ok(serde_json::json!({"code": 2, "timed_out": false, "stdout": ""}))));
+        assert!(!super::folder_unavailable(probed(b""), || panic!("the folder is there")));
+        assert!(!super::folder_unavailable(Err(anyhow::anyhow!("lost the core")), || panic!("inconclusive")));
+    }
+
+    #[test]
+    fn space_folder_changes_only_from_the_window() {
+        in_own_process("space_folder_command");
+    }
+
+    #[gpui::test]
+    fn space_folder_command(cx: &mut gpui::TestAppContext) {
+        use serde_json::json;
+        if !running_alone("space_folder_command") { return; }
+        let (view, cx) = open_window(cx, "unused", "", json!({"id":"main","type":"block","content":{"tab":"active"}}));
+        cx.update(|window, cx| view.update(cx, |this, cx| {
+            this.documents.entry(String::new()).or_default().available = true;
+            this.model.add_space("s1", "one", "/old", crate::model::Tab::new("a", "a", "pa", "t1"));
+            this.sync(window, cx);
+            let folder = |this: &super::AppWindow| this.model.space("s1").unwrap().folder.clone();
+            let open = |this: &super::AppWindow, id: &str| this.overlays.iter().filter(|o| o.id == id).count();
+            let error = |v: serde_json::Value| v["error"].as_str().unwrap_or_default().to_owned();
+
+            let scripted = this.run_as("space.folder", json!({"id":"s1","folder":"/new"}), false, window, cx);
+            assert!(error(scripted).contains("Herdr window"));
+            assert!(error(this.run_as("space.folder", json!({"id":"nope"}), true, window, cx)).contains("nope"));
+            assert!(error(this.run_as("space.folder", json!({"folder":7}), true, window, cx)).contains("string"));
+            assert!(error(this.run_as("space.folder", json!({"folder":"/new","expected":"/older"}), true, window, cx)).contains("changed elsewhere"));
+            assert!(error(this.run_as("space.folder", json!({"folder":"  "}), true, window, cx)).contains("absolute"));
+            assert!(this.overlays.is_empty());
+            for _ in 0..2 {
+                this.run_as("space.folder", json!({}), true, window, cx);
+            }
+            assert_eq!(open(this, "space-folder:s1"), 1);
+
+            // Changed while the folder was being checked: the newer value stays.
+            this.model.space_mut("s1").unwrap().folder = "/newer".into();
+            this.finish_space_folder("s1", None, "/old", "/new".into(), Ok(()), window, cx);
+            assert_eq!(folder(this), "/newer");
+            this.finish_space_folder("s1", None, "/newer", "/new".into(), Err("bad".into()), window, cx);
+            this.finish_space_folder("s1", Some("elsewhere"), "/newer", "/new".into(), Ok(()), window, cx);
+            assert_eq!(folder(this), "/newer");
+            this.finish_space_folder("s1", None, "/newer", "/new folder".into(), Ok(()), window, cx);
+            assert_eq!(folder(this), "/new folder");
+
+            this.offer_space_folder("s1", None, "/newer", window, cx);
+            assert_eq!(open(this, "space-folder-unavailable:s1"), 0);
+            for _ in 0..2 {
+                this.offer_space_folder("s1", None, "/new folder", window, cx);
+            }
+            assert_eq!(open(this, "space-folder-unavailable:s1"), 1);
+            assert_eq!(folder(this), "/new folder");
+        }));
     }
 
     #[test]

@@ -781,6 +781,10 @@ The main ones:
   the focused terminal's folder when that terminal is on the same machine,
   else in that machine's home),
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr's name again),
+  `space.folder {id?, folder?, expected?}` (the folder the space's terminals
+  start in; from the window only, not `herdr-app do`; without folder it asks
+  the person; folder is an absolute path on the space's machine; with expected,
+  nothing changes if the saved folder is no longer that one),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an

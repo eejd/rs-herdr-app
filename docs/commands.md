@@ -49,6 +49,16 @@ Rename a space (asks the person when no name; an empty name: called after where 
 | `id` | no |
 | `name` | no |
 
+## `space.folder`
+
+Change the folder a space's terminals start in, from the Herdr window only (asks the person when no folder; default: the selected space). The folder is an absolute path on the space's machine, checked there. With `expected`, nothing changes if the saved folder is no longer that one. Running terminals are left as they are.
+
+| Argument | Required |
+|---|---|
+| `id` | no |
+| `folder` | no |
+| `expected` | no |
+
 ## `space.move`
 
 Move a space to a position (1 = first).

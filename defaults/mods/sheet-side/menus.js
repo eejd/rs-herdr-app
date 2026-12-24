@@ -123,6 +123,7 @@ export class SidebarMenu {
     } });
     return [
       command("Rename", "square-pen", "space.rename"),
+      command("Change folder…", "folder", "space.folder"),
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
