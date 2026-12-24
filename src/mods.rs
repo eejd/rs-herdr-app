@@ -1457,8 +1457,9 @@ fn module(inst: Instance, copy: u64) -> HostModule {
                 files: false, directories: true, multiple: false, prompt: Some(prompt.into()),
             })).ok_or_else(|| HostError::new("no window to pick from"))?;
             Ok(async move {
-                let path = picked.await.ok().and_then(Result::ok).flatten().and_then(|p| p.into_iter().next());
-                let Some(path) = path else { return Ok(HostValue::Null) };
+                let paths = picked.await.map_err(|_| HostError::new("the folder picker was lost"))?
+                    .map_err(|error| HostError::new(error.to_string()))?;
+                let Some(path) = paths.and_then(|p| p.into_iter().next()) else { return Ok(HostValue::Null) };
                 let (tx, rx) = async_channel::bounded(1);
                 std::thread::spawn(move || { let _ = tx.send_blocking(crate::wsl::linux_path_if_active(&path)); });
                 let path = rx.recv().await.map_err(|e| HostError::new(e.to_string()))?.map_err(HostError::new)?;
