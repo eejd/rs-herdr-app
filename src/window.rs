@@ -2989,17 +2989,17 @@ impl AppWindow {
     /// empty `cwd`: the machine's home. With no argv, that machine's core
     /// picks its own shell.
     ///
-    /// `repair`, for a person's launch: when the space's saved folder fails to
-    /// spawn, check it and offer to replace it.
+    /// A following launch tries the space's saved folder before home. `repair`,
+    /// for a person's launch: when that saved folder fails to spawn, check it
+    /// and offer to replace it.
     fn spawn(&mut self, argv: Option<Vec<String>>, cwd: String, follow: bool, space: &str, ctx: &str, on: Option<&str>, size: Option<(u16, u16)>, window: &Window, repair: Option<&mut Context<Self>>) -> Result<(String, String), String> {
         let argv = argv.unwrap_or_default();
         self.require_document(on)?;
         let labels = json!({ "herdr.space": crate::mirror::local(space, on), "herdr.tab": crate::mirror::local(ctx, on), "herdr.seen": "0" });
-        let repair = repair.filter(|_| follow && !cwd.is_empty() && self.model.space(space).is_some_and(|s| s.folder == cwd && s.machine.as_deref() == on))
-            .map(|cx| (cx, cwd.clone()));
-        let mut first = true;
+        let saved = self.model.space(space).filter(|s| s.machine.as_deref() == on && !s.folder.is_empty()).map(|s| s.folder.clone());
         let mut saved_folder_failed = false;
-        let started = run_following_folder(cwd, follow, on, |cwd| {
+        let started = run_following_folder(cwd, saved.as_deref(), follow, on, |cwd| {
+            let at_saved = saved.is_some() && cwd == saved;
             let result = match self.core.run(argv.clone(), cwd.clone(), labels.clone(), on, size, crate::terminal::initial_display(window)) {
                 // An agent on a machine without `sh` (Windows): in its PowerShell instead.
                 Err(e) if on.is_some() && argv.first().map(String::as_str) == Some("sh") && format!("{e:#}").contains("not found") => {
@@ -3007,13 +3007,11 @@ impl AppWindow {
                 }
                 r => r,
             };
-            if std::mem::take(&mut first) {
-                saved_folder_failed = result.as_ref().is_err_and(definite_spawn_failure);
-            }
+            saved_folder_failed |= at_saved && result.as_ref().is_err_and(definite_spawn_failure);
             result
         });
         // Before the error returns: the retry in home can fail too.
-        if saved_folder_failed && let Some((cx, folder)) = repair {
+        if follow && saved_folder_failed && let (Some(cx), Some(folder)) = (repair, saved) {
             self.check_saved_folder(space, folder, window, cx);
         }
         let (addr, cwd) = started.map_err(|e| format!("cannot start a terminal: {e:#}"))?;
@@ -6023,19 +6021,26 @@ fn reconnect_wait(distro: Option<&str>, failures: u32) -> (Duration, Option<Stri
 
 const FOLDER_CHANGED: &str = "The space folder changed elsewhere. Open the chooser again.";
 
-/// A failed implicit folder gets one retry in the machine's home, without local probes.
-fn run_following_folder(mut folder: String, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
-    let result = run(Some(folder.clone()).filter(|f| !f.is_empty()));
-    let address = match result {
-        // A missing folder and a missing program both report spawn_failed. The holder's
-        // timeout may still create a terminal, so never retry that ambiguous outcome.
-        Err(e) if follow && !folder.is_empty() && definite_spawn_failure(&e) => {
-            folder = if on.is_some() { String::new() } else { home() };
-            run(Some(folder.clone()).filter(|f| !f.is_empty()))?
+/// A failed implicit folder gets one retry in the space's saved folder, then one
+/// in the machine's home, without local probes.
+fn run_following_folder(folder: String, saved: Option<&str>, follow: bool, on: Option<&str>, mut run: impl FnMut(Option<String>) -> anyhow::Result<String>) -> anyhow::Result<(String, String)> {
+    let mut attempt = |folder: &str| run(Some(folder.to_owned()).filter(|f| !f.is_empty()));
+    let mut result = attempt(&folder);
+    let saved = saved.filter(|s| !s.is_empty() && *s != folder).map(str::to_owned);
+    let mut used = folder;
+    if follow && !used.is_empty() {
+        let home = if on.is_some() { String::new() } else { home() };
+        for next in saved.into_iter().chain([home]) {
+            // A missing folder and a missing program both report spawn_failed. The holder's
+            // timeout may still create a terminal, so never retry that ambiguous outcome.
+            if !result.as_ref().is_err_and(definite_spawn_failure) {
+                break;
+            }
+            result = attempt(&next);
+            used = next;
         }
-        result => result?,
-    };
-    Ok((address, folder))
+    }
+    Ok((result?, used))
 }
 
 fn definite_spawn_failure(error: &anyhow::Error) -> bool {
@@ -6669,32 +6674,60 @@ mod tests {
     fn terminal_folders_retry_only_definite_spawn_failures_in_home() {
         let failed = |message| anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": message, "data": {"kind": "spawn_failed"}})));
         let mut folders = Vec::new();
-        let result = super::run_following_folder("deleted".into(), true, None, |folder| {
+        let result = super::run_following_folder("deleted".into(), None, true, None, |folder| {
             folders.push(folder.clone());
             if folder.as_deref() == Some("deleted") { Err(failed("invalid directory")) } else { Ok("t2".into()) }
         }).unwrap();
         assert_eq!(folders, vec![Some("deleted".into()), Some(super::home())]);
         assert_eq!(result, ("t2".into(), super::home()));
-        let result = super::run_following_folder("/remote/deleted".into(), true, Some("remote"), |folder| {
+        let result = super::run_following_folder("/remote/deleted".into(), None, true, Some("remote"), |folder| {
             if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }
         }).unwrap();
         assert_eq!(result, ("remote/t2".into(), String::new()));
         for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer")] {
             let mut calls = 0;
-            assert!(super::run_following_folder(folder.into(), follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
+            assert!(super::run_following_folder(folder.into(), None, follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
             assert_eq!(calls, 1);
         }
         let mut calls = 0;
-        assert!(super::run_following_folder("inherited".into(), true, None, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
+        assert!(super::run_following_folder("inherited".into(), None, true, None, |_| { calls += 1; Err(anyhow::anyhow!("lost the core")) }).is_err());
         assert_eq!(calls, 1);
         let mut calls = 0;
-        let result = super::run_following_folder("existing".into(), true, None, |_| { calls += 1; Ok("t1".into()) }).unwrap();
+        let result = super::run_following_folder("existing".into(), None, true, None, |_| { calls += 1; Ok("t1".into()) }).unwrap();
         assert_eq!(calls, 1);
         assert_eq!(result, ("t1".into(), "existing".into()));
         let mut calls = 0;
-        let error = super::run_following_folder("deleted".into(), true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
+        let error = super::run_following_folder("deleted".into(), None, true, None, |_| { calls += 1; Err(failed(if calls == 1 { "first" } else { "second" })) }).unwrap_err();
         assert_eq!(calls, 2);
         assert!(error.to_string().contains("second"));
+    }
+
+    #[test]
+    fn space_folder_is_tried_before_home() {
+        let failed = || anyhow::Error::new(crate::hc::RpcError(serde_json::json!({"message": "no", "data": {"kind": "spawn_failed"}})));
+        for (on, home) in [(None, Some(super::home())), (Some("remote"), None)] {
+            for works in [Some("/saved"), None] {
+                let mut tried = Vec::new();
+                let result = super::run_following_folder("/live".into(), Some("/saved"), true, on, |folder| {
+                    tried.push(folder.clone());
+                    let ok = match works { Some(w) => folder.as_deref() == Some(w), None => folder == home };
+                    if ok { Ok("t".into()) } else { Err(failed()) }
+                }).unwrap();
+                let mut expected = vec![Some("/live".into()), Some("/saved".into())];
+                if works.is_none() { expected.push(home.clone()); }
+                assert_eq!(tried, expected);
+                assert_eq!(result.1, works.map(str::to_owned).or_else(|| home.clone()).unwrap_or_default());
+            }
+        }
+        // The saved folder is not tried twice, nor after an ambiguous failure or for an explicit folder.
+        for (folder, follow, definite, calls) in [("/saved", true, true, 2), ("/live", false, true, 1), ("/live", true, false, 1)] {
+            let mut tried = 0;
+            assert!(super::run_following_folder(folder.into(), Some("/saved"), follow, None, |_| {
+                tried += 1;
+                Err(if definite { failed() } else { anyhow::anyhow!("lost the core") })
+            }).is_err());
+            assert_eq!(tried, calls, "{folder}");
+        }
     }
 
     fn probed(stdout: &[u8]) -> anyhow::Result<serde_json::Value> {
