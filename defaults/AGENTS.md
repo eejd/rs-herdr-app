@@ -1462,7 +1462,7 @@ All of it is in `herdr.d.ts`. In short:
   shell agents start in; a remote Unix machine's login/interactive shell when supported);
   rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
   `pickFolder({ prompt })`: the system's folder picker (here only),
-  resolves with the folder or null.
+  resolves with the folder or null on cancel, and rejects if the picker fails.
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.

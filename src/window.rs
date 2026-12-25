@@ -6044,7 +6044,8 @@ fn run_following_folder(folder: String, saved: Option<&str>, follow: bool, on: O
 }
 
 fn definite_spawn_failure(error: &anyhow::Error) -> bool {
-    crate::hc::error_kind(error) == Some("spawn_failed") && !format!("{error:#}").contains("the holder did not answer")
+    // A holder that stopped answering, or exited, may have started the terminal.
+    crate::hc::error_kind(error) == Some("spawn_failed") && !["the holder did not answer", "the holder exited"].iter().any(|m| format!("{error:#}").contains(m))
 }
 
 /// Runs a bare `cd` in `folder` (none: wherever it starts) with the shell of the
@@ -6684,7 +6685,7 @@ mod tests {
             if folder.is_some() { Err(failed("invalid directory")) } else { Ok("remote/t2".into()) }
         }).unwrap();
         assert_eq!(result, ("remote/t2".into(), String::new()));
-        for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer")] {
+        for (follow, folder, message) in [(false, "explicit", "invalid directory"), (true, "", "invalid directory"), (true, "inherited", "the holder did not answer"), (true, "inherited", "the holder exited")] {
             let mut calls = 0;
             assert!(super::run_following_folder(folder.into(), None, follow, None, |_| { calls += 1; Err(failed(message)) }).is_err());
             assert_eq!(calls, 1);

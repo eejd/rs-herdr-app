@@ -68,9 +68,9 @@ login/interactive shell (sh, bash, zsh, dash, ksh or fish), including its
 configured PATH. Other shells keep the sh launcher.
 `terminal.open --folder /path --place down` starts the split in that folder,
 including when `--argv` supplies a program. Without `--folder`, it follows the
-focused terminal's folder. If an inherited local folder was deleted, new spaces,
-tabs and splits retry in that machine's home. An explicit invalid folder
-still fails.
+focused terminal's folder. If starting in an inherited folder fails, tabs and
+splits retry in the space's saved folder, then (as new spaces do) in that
+machine's home. An explicit invalid folder still fails.
 `hc machine ls` lists machines. Use `hc run --on vps ...`, `hc exec --on vps ...`
 and `hc file ... --on vps ...` for remote work, not your local file tools.
 
