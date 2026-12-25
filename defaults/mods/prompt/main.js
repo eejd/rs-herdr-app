@@ -1,7 +1,9 @@
-// A text prompt. Enter saves, Esc cancels.
+// A text prompt. Enter saves, Esc cancels. Props `field` names the command
+// argument the text goes in (default "name"), `label` the input, and `browse`
+// adds a folder picker.
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { run, props, closeOverlay, theme } from "herdr";
+import { run, props, closeOverlay, pickFolder, theme } from "herdr";
 
 export default class Prompt extends View {
   init(_props, cx) {
@@ -18,11 +20,34 @@ export default class Prompt extends View {
     this.handle = cx.focus_handle();
   }
 
-  submit() {
+  submit(value = this.text) {
+    // One Enter can report "submit" twice before the dialog is gone.
+    if (this.browsing || this.done) return;
+    this.done = true;
     const p = props();
     closeOverlay(p.overlay);
-    run(p.command.name, { ...(p.command.args ?? {}), name: this.text });
+    run(p.command.name, { ...(p.command.args ?? {}), [p.field ?? "name"]: value });
   }
+
+  browse(cx) {
+    if (this.browsing) return;
+    this.browsing = true;
+    this.error = null;
+    cx.notify();
+    cx.spawn(async (cx) => {
+      let path = null;
+      try { path = await pickFolder({ prompt: "Choose space folder" }); }
+      catch (error) { this.error = String(error); }
+      // Closed meanwhile: a late answer saves nothing.
+      if (this.closed) return;
+      this.browsing = false;
+      if (path) return this.submit(path);
+      this.input.focus();
+      cx.notify();
+    });
+  }
+
+  async close() { this.closed = true; }
 
   key(e, cx) {
     if (e.key === "escape") { closeOverlay(props().overlay); cx.stop_propagation(); }
@@ -40,10 +65,12 @@ export default class Prompt extends View {
       .w_full().min_h(0).p(18).bg(t.popover).text_color(t.foreground)
       .child(h_flex().items_center().child(div().flex_1().text_size(15).font_semibold().child((p.title ?? "").replace(/^./, (c) => c.toUpperCase())))
         .child(div().text_size(11).text_color(t.dim).child("Esc")))
-      .child(label("Name"))
+      .child(label(p.label ?? "Name"))
       .child(Input.new(this.input).h(36).px(10).rounded(9).border_1().border_color(this.inputFocused ? t.accent : t.input).bg(t.background).text_size(12.8).text_color(t.foreground))
       .when(Boolean(p.hint), el => el.child(div().pt(6).text_size(11.5).text_color(t.dim).child(p.hint)))
+      .when(Boolean(this.error), el => el.child(div().pt(6).text_size(11.5).text_color(t.blocked).child(this.error)))
       .child(h_flex().pt(20).gap(8).justify_end()
+        .when(Boolean(p.browse), el => el.child(button("pm-browse", "Browse\u2026", false, (_e, cx) => this.browse(cx))).child(div().flex_1()))
         .child(button("pm-cancel", "Cancel", false, () => closeOverlay(p.overlay)))
         .child(button("pm-save", "Save", true, () => this.submit())));
   }

@@ -119,8 +119,9 @@ the highlighted line shows where it will land.
   live folders (`panes()[i].cwd`), not the folder it was made in: new
   tabs start where its focused pane is, and the default mods take a
   space's repo from its first terminal.
-  If starting in an inherited folder fails, new spaces, tabs and splits retry in
-  that machine's home. Explicit invalid folders still fail.
+  If starting in an inherited folder fails, new tabs and splits retry in the
+  space's saved folder, then (as new spaces do) in that machine's home.
+  Explicit invalid folders still fail.
 - A **tab** is a piece of work in a space: its terminals and how they're
   split right and down. One nobody named is called by its place (1, 2,
   ...), as in Herdr; `tab.rename` names it ("fix login"). A space
@@ -781,6 +782,10 @@ The main ones:
   the focused terminal's folder when that terminal is on the same machine,
   else in that machine's home),
   `space.close {id?, confirmed?}`, `space.rename {id?, name}` ("": Herdr's name again),
+  `space.folder {id?, folder?, expected?}` (the folder the space's terminals
+  start in; from the window only, not `herdr-app do`; without folder it asks
+  the person; folder is an absolute path on the space's machine; with expected,
+  nothing changes if the saved folder is no longer that one),
   `space.move {id, index}`, `space.select {index | id}`, `space.next`, `space.prev`.
   With no `argv`, the target core chooses that machine's default shell (PowerShell 7 when available on Windows).
 - Tabs: `tab.new {name?, space?, folder?, argv?, task?, focus?}` (argv: an
@@ -1457,7 +1462,7 @@ All of it is in `herdr.d.ts`. In short:
   shell agents start in; a remote Unix machine's login/interactive shell when supported);
   rejects if the check fails (failed checks are not cached); start one with `argv: agent.run`.
   `pickFolder({ prompt })`: the system's folder picker (here only),
-  resolves with the folder or null.
+  resolves with the folder or null on cancel, and rejects if the picker fails.
   `pickFiles({ prompt, multiple })`: the system's file picker (here only),
   resolves with the files' paths or null on cancel, and rejects if the picker fails
   or a path cannot be represented as a string.
