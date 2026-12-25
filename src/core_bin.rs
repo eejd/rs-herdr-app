@@ -37,10 +37,24 @@ pub fn path() -> PathBuf {
 /// A command that runs the active `herdr-core` (on the host or inside WSL).
 pub fn command() -> Command {
     let bin = path();
-    if crate::wsl::active().is_some() {
+    #[allow(unused_mut)]
+    let mut cmd = if crate::wsl::active().is_some() {
         crate::wsl::command(bin, None)
     } else {
         crate::spawn::command(bin)
+    };
+    apply_launchd_domain(&mut cmd);
+    cmd
+}
+
+/// Passes the saved macOS core launch domain to an `hc` command.
+#[cfg_attr(not(target_os = "macos"), allow(unused_variables))]
+pub fn apply_launchd_domain(cmd: &mut Command) {
+    #[cfg(target_os = "macos")]
+    if crate::wsl::active().is_none()
+        && let Some(domain) = crate::settings::saved_person().and_then(|person| person.core_launch_domain)
+    {
+        cmd.env("HC_LAUNCHD_DOMAIN", domain);
     }
 }
 
@@ -171,7 +185,7 @@ fn dirs_on(path: &std::ffi::OsStr) -> impl Iterator<Item = PathBuf> + '_ {
 }
 
 /// Where herdr-core gets installed: its own installer and Herdr 1.x's
-/// (~/.local/bin), Homebrew, mise, Nix, cargo.
+/// (~/.local/bin), Homebrew, MacPorts, mise, Nix, cargo.
 fn usual_dirs(home: &Path) -> Vec<PathBuf> {
     if cfg!(windows) {
         let local = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(|| home.join("AppData/Local"));
@@ -181,6 +195,8 @@ fn usual_dirs(home: &Path) -> Vec<PathBuf> {
         home.join(".local/bin"),
         PathBuf::from("/opt/homebrew/bin"),
         PathBuf::from("/usr/local/bin"),
+        PathBuf::from("/opt/local/bin"),
+        PathBuf::from("/opt/local/sbin"),
         home.join(".local/share/mise/shims"),
         home.join(".nix-profile/bin"),
         PathBuf::from("/run/current-system/sw/bin"),
@@ -382,6 +398,17 @@ mod tests {
         assert_eq!(names(&dir)[0], dir.join("herdr-core"));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn macports_install_dirs_are_searched() {
+        let dirs = usual_dirs(Path::new("/home/test"));
+        assert_eq!(
+            &dirs[3..5],
+            &[PathBuf::from("/opt/local/bin"), PathBuf::from("/opt/local/sbin")],
+            "{dirs:?}"
+        );
+    }
+
     #[cfg(unix)]
     #[test]
     fn setup_can_replace_an_unusable_core_before_reconnecting() {
@@ -574,5 +601,55 @@ mod tests {
         let root = bin_dirs("empty", &[("core", &["herdr-core", "hc"])]);
         let path = path_for_core(std::ffi::OsStr::new(""), &core_in(&root, "core"), &hc_names());
         assert_eq!(path, Some(root.join("core").into_os_string()));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn command_sets_the_core_launch_domain_from_settings() {
+        const CHILD: &str = "HERDR_TEST_CORE_LAUNCH_DOMAIN";
+        const EXPECT: &str = "HERDR_TEST_CORE_LAUNCH_DOMAIN_EXPECT";
+        if std::env::var_os(CHILD).is_none() {
+            let root = std::env::temp_dir().join(format!("herdr-core-domain-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&root);
+            for (index, (settings, expected)) in [
+                (r#"{"core_launch_domain":"user"}"#, Some("user")),
+                (r#"{"core_launch_domain":"gui"}"#, Some("gui")),
+                (r#"{}"#, None),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let home = root.join(format!("case-{index}"));
+                std::fs::create_dir_all(&home).unwrap();
+                std::fs::write(home.join("settings.json"), settings).unwrap();
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "core_bin::tests::command_sets_the_core_launch_domain_from_settings", "--nocapture"])
+                    .env(CHILD, "1")
+                    .env(EXPECT, expected.unwrap_or("unset"))
+                    .env("HERDR_APP_HOME", &home)
+                    .env_remove("HC_LAUNCHD_DOMAIN")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+            }
+            std::fs::remove_dir_all(root).unwrap();
+            return;
+        }
+        let expected = std::env::var(EXPECT).unwrap();
+        let cmd = command();
+        let domain =
+            cmd.get_envs().filter(|(key, _)| *key == std::ffi::OsStr::new("HC_LAUNCHD_DOMAIN")).last().and_then(
+                |(_, value)| value,
+            );
+        if expected == "unset" {
+            assert_eq!(domain, None);
+        } else {
+            assert_eq!(domain, Some(std::ffi::OsStr::new(expected.as_str())));
+        }
     }
 }
