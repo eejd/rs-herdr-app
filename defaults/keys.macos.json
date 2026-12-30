@@ -59,6 +59,10 @@
     "ctrl-8": "space.select:8",
     "ctrl-9": "space.select:9"
   },
+  "layout:main": {
+    "cmd-shift-a": "layout.toggle:agents",
+    "cmd-shift-s": "layout.toggle:spaces"
+  },
   "terminal": {
     "cmd-f": "terminal.search",
     "cmd-a": "terminal.select_all",

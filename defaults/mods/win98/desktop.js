@@ -7,6 +7,7 @@
 import { div } from "gpui-kit";
 import { v_flex } from "gpui-base";
 import { spaces, run } from "herdr";
+import { visibility, visibleSpace } from "./visibility.js";
 import { C, unit, root, icon, openMenu, openDialog, perform, sfx } from "./kit.js";
 import { closeSpaceAsk } from "./taskbar.js";
 
@@ -72,7 +73,9 @@ export default class Desktop {
 
   render(_cx) {
     const u = unit();
-    const all = spaces();
+    const inventory = spaces();
+    const filters = visibility();
+    const all = inventory.filter((s) => visibleSpace(s, filters));
     const badgeOf = (s) => (s.status === "blocked" ? "warn-badge" : s.status === "working" ? "hourglass" : s.status === "done" ? "check-badge" : null);
     const items = [
       this.item(u, "computer", "computer", "My Computer", { open: () => openDialog("mycomputer", {}) }),
@@ -104,6 +107,9 @@ export default class Desktop {
           ],
         }),
       ),
+      ...(inventory.length && !all.length
+        ? [this.item(u, "filtered", "folder", "Nothing matches the filters", { open: () => run("mod.open", { name: "space-tools" }) })]
+        : []),
       this.item(u, "mines", "mines", "Mines", { open: () => perform({ app: "mines" }) }),
       this.item(u, "sol", "sol", "Solitaire", { open: () => perform({ app: "sol" }) }),
       this.item(u, "net", "network", "Network Neighborhood", { open: () => openDialog("network", {}) }),

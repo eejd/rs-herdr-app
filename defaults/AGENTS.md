@@ -206,6 +206,26 @@ helper that needs you always shows. These choices are saved under
 groups remember their folds. The Idle section remembers whether it is
 open. Other agent groups fold for the current session.
 
+The sidebar's Spaces and Agents lists are the layout nodes `spaces` and
+`agents`, each a `spaces-head`/`agents-head` block over a
+`spaces-rows`/`agents-rows` block. The heading's chevron folds the list to
+32px and unfolding restores its span; its eye hides the whole node, which
+`layout.toggle {id}` shows again (`cmd-shift-s` / `cmd-shift-a` on macOS,
+`ctrl-shift-s` / `ctrl-shift-a` elsewhere, in `layout:main`). The footer's
+eye and the palette's "Sidebar visibility…" open `mods/space-tools`, which
+also shows a hidden panel again.
+
+That window also filters the shipped lists by machine and by space name;
+right-clicking a space or a machine heading offers the same. The choice is
+this computer's own, kept in `shared("list.visibility")` as
+`{machines: (string|null)[], names: string[], groups: string[]}`, each the
+hidden values (`null`: this computer). A row is hidden if any rule
+matches. It is a list filter only: nothing is closed or disconnected, and
+`spaces()`, `agents()`, `herdr-app ls` and shortcuts keep everything. Your
+own mods get the unfiltered lists; to follow the filter, read that key,
+match an agent's space by `agents()[i].space`, and a helper's by the machine
+in its address and its space or `herdr.space` label.
+
 Herdr also ships `terminals` ("Terminals", with tabs in the title bar and
 a space picker) and `win98` ("Herdr 98", a desktop in the `win98` mod).
 Add a layout by writing a new file. The Files panel supports Windows folder paths with spaces,

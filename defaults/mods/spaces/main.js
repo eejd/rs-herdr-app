@@ -5,7 +5,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout } from "herdr";
+import { spaces, machines, panes, run, openOverlay, exec, hc, theme, shared, setShared, watchFolder, window, layout, props, closeOverlay } from "herdr";
+import { visibility, visibleMachine, visibleSpace, hideRule, filteredRow } from "./visibility.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -79,6 +80,9 @@ export function tone(t, status) {
 
 export default class Spaces extends View {
   init(_props, cx) {
+    // Also a machine header's menu, opened with props { hideMachine }.
+    this.hideMachine = props()?.hideMachine;
+    if (this.hideMachine !== undefined) return;
     this.git = {}; // where() -> { name, branch, ahead, behind, repo, linked }, null: not a repo
     this.checked = {}; // where() -> when it was last looked at
     this.unsure = new Set(); // where()s git couldn't answer for (a machine away)
@@ -352,13 +356,25 @@ export default class Spaces extends View {
 
   // The rows, under a header per machine once one isn't this computer.
   grouped(t, collapsed) {
-    const rows = this.ordered();
+    // Order and worktree parents come from every space; only the rows are filtered.
+    const all = this.ordered();
+    const filters = visibility();
+    let rows = all;
+    if (filters.any) {
+      let repo = null;
+      rows = all.filter((r) => visibleSpace(r.w, filters)).map((r) => {
+        if (!r.tree) repo = r.g?.repo ?? null;
+        // Its checkout is filtered out: don't draw it under another space.
+        return r.tree && r.g.repo !== repo ? { ...r, tree: null } : r;
+      });
+    }
+    const filtered = () => filteredRow(t, "spaces-filtered", collapsed);
     const draw = (r) => (collapsed ? this.compact(r, t) : this.row(r, t));
     // Where the active space's row lands among the children this returns: the list scrolls by its direct
     // children, and machine headers, login notes and loading rows count too.
     this.activeAt = -1;
     let before = 0;
-    const remote = [...new Set([...rows.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
+    const remote = [...new Set([...all.map(r => r.w.machine).filter(Boolean), ...this.machines.map(m => m.name), ...Object.keys(this.reconnecting)])].sort();
     const loading = m => {
       const layout = machines().find(k => k.name === m)?.layout;
       return layout === "loading" || (!layout && this.machines.some(k => k.name === m && k.state === "connected"))
@@ -366,12 +382,16 @@ export default class Spaces extends View {
     };
     const loadingRow = m => h_flex().id(`machine-loading-${m ?? "local"}`).h(28).flex_none().px(collapsed ? 0 : 8).items_center().when(collapsed, el => el.justify_center()).text_size(12).text_color(t.dim).child(collapsed ? "…" : "Loading…");
     if (!remote.length) {
-      if (loading(null) && !rows.length) return [loadingRow(null)];
+      if (loading(null) && !all.length) return [loadingRow(null)];
+      if (!rows.length && all.length) return [filtered()];
       this.activeAt = rows.findIndex(r => r.w.active);
       return rows.map(draw);
     }
-    const machineNames = [null, ...remote];
-    return machineNames.flatMap((m) => {
+    const machineNames = [null, ...remote].filter((m) => visibleMachine(m, filters));
+    if (!machineNames.length) return [filtered()];
+    // Nothing left anywhere: said once above the headers, whatever is folded.
+    const notice = !rows.length && all.length ? [filtered()] : [];
+    const items = machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
@@ -384,6 +404,7 @@ export default class Spaces extends View {
       const head = h_flex().id(`machine-${m ?? "local"}`).h(26).flex_none().px(collapsed ? 0 : 8).gap(7).items_center().text_size(11).text_color(t.dim)
         .when(collapsed, el => el.mt(4).w(RAIL_CELL).justify_center().rounded(6).tooltip(login ? `${m} needs a login: run ${login}. Click for Copy.` : m ? `${m} · ${connected ? "connected" : (machine?.state ?? "asleep").replace(/_/g, " ")}` : "This computer"))
         .cursor_pointer().hover(s => s.bg(t.hover))
+        .on_mouse_down("right", () => openOverlay({ mod: "spaces", kind: "popup", width: 200, height: 60, props: { hideMachine: m } }))
         .on_click((_e, cx) => {
           if (collapsed && login) { run("app.settings", { section: "machines" }); return; }
           folded ? this.folded.delete(m) : this.folded.add(m);
@@ -425,12 +446,19 @@ export default class Spaces extends View {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(empty)])];
+      // What an open group with no rows shows; nothing when the notice above says it.
+      const bare = () => {
+        if (loading(m)) return [loadingRow(m)];
+        if (!all.some((r) => (r.w.machine ?? null) === m)) return [cell(empty)];
+        return notice.length ? [] : [cell(filteredRow(t, `spaces-filtered-${m ?? "local"}`, collapsed))];
+      };
+      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : bare())];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
       return items;
     });
+    return [...notice, ...items];
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or
@@ -537,6 +565,11 @@ export default class Spaces extends View {
 
   render() {
     const t = theme();
+    if (this.hideMachine !== undefined) return v_flex().w_full().p(5).bg(t.popover).text_size(12.8).text_color(t.foreground)
+      .child(h_flex().id("hide-machine").h(31).px(8).gap(9).rounded(7).items_center().cursor_pointer().hover((s) => s.bg(t.hover))
+        .on_click(() => { closeOverlay(props().overlay); hideRule("machines", this.hideMachine); })
+        .child(svg("mods/workspace-chrome/eye-off.svg").size(14).flex_none().text_color(t.muted))
+        .child(div().flex_1().truncate().child(`Hide ${this.hideMachine ?? "this computer"}`)));
     const collapsed = narrow();
     const palette = ["ansi6", "ansi3", "ansi4", "ansi5", "ansi2", "ansi1"];
     const sp = spaces();
