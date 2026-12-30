@@ -6,7 +6,7 @@
 // values (null: this computer). A row is hidden if any rule matches. A list filter,
 // not an access boundary: nothing is closed, stopped or disconnected.
 import { View, div, svg } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, layout, machines, openOverlay, props, run, setShared, shared, spaces, theme } from "herdr";
 
 function find(node, id) {
@@ -45,7 +45,8 @@ export default class SpaceTools extends View {
     this.focus = cx.focus_handle();
     this.focus.focus();
     this.at = 0;
-    // Names of groups seen before, to label a filter whose group is gone for now.
+    this.scroll = ScrollHandle.new();
+    // { name, where } of groups seen before, to label a filter whose group is gone for now.
     try { this.labels = JSON.parse(localStorage.getItem("group.labels") ?? "{}") ?? {}; } catch { this.labels = {}; }
   }
 
@@ -65,8 +66,11 @@ export default class SpaceTools extends View {
     this.at = Math.min(this.at, Math.max(0, actions.length - 1));
     const selected = actions[this.at]?.key;
     return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup", (e, cx) => {
-      if (e.key === "up" || e.key === "down") this.at = (this.at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length);
-      else if (e.key === "enter") actions[this.at]?.run();
+      if (e.key === "up" || e.key === "down") {
+        this.at = (this.at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length);
+        const row = groups.findIndex(g => g.id === actions[this.at]?.key);
+        if (row >= 0) this.scroll.scroll_to_item(row);
+      } else if (e.key === "enter") actions[this.at]?.run();
       else return;
       cx.stop_propagation();
       cx.notify();
@@ -74,7 +78,7 @@ export default class SpaceTools extends View {
       .when(!space, el => el.child(div().px(8).py(8).text_color(t.dim).child("This space is gone.")))
       .when(Boolean(space), el => el
         .child(div().px(8).pt(4).pb(6).flex_none().text_size(11.5).text_color(t.dim).child(member(space)))
-        .child(v_flex().id("space-tools-groups").min_h(0).max_h(320).overflow_y_scrollbar().mode("hover")
+        .child(v_flex().id("space-tools-groups").min_h(0).max_h(320).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
           .children(groups.map(group => v_flex().id(`group-${group.id}`).flex_none().px(8).py(6).gap(2).rounded(7)
             .when(selected === group.id, row => row.bg(t.selected))
             .when(group.joinable, row => row.cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => join(group)))
@@ -134,8 +138,9 @@ export default class SpaceTools extends View {
     if (props()?.mode === "group") return this.choose(t, all);
     const hidden = rules();
     const groups = catalog(all);
-    if (groups.some(g => this.labels[g.id] !== g.name)) {
-      for (const g of groups) this.labels[g.id] = g.name;
+    const seen = Object.fromEntries(groups.map(g => [g.id, { name: g.name, where: g.members.map(member).join("; ") }]));
+    if (groups.some(g => JSON.stringify(this.labels[g.id]) !== JSON.stringify(seen[g.id]))) {
+      Object.assign(this.labels, seen);
       localStorage.setItem("group.labels", JSON.stringify(this.labels));
     }
     const gone = hidden.groups.filter(id => !groups.some(g => g.id === id));
@@ -153,10 +158,10 @@ export default class SpaceTools extends View {
         .child(section("Space names"))
         .children(names.map(n => this.row(t, `visible-name-${n}`, n, !hidden.names.includes(n), () => this.toggle("names", n))))
         .when(groups.length + gone.length > 0, el => el.child(section("SpaceGroups")))
-        .children([...groups, ...gone.map(id => ({ id, name: this.labels[id] ?? "Unavailable SpaceGroup", members: [] }))]
-          // Two groups may share a name: then each says where its spaces are.
+        .children([...groups.map(g => ({ id: g.id, ...seen[g.id] })), ...gone.map(id => ({ id, name: "Unavailable SpaceGroup", ...this.labels[id] }))]
+          // Two groups may share a name: then each says where its spaces are, or were.
           .map((g, _i, all) => this.row(t, `visible-group-${g.id}`,
-            all.some(o => o.id !== g.id && o.name === g.name) && g.members.length ? `${g.name} (${g.members.map(member).join("; ")})` : g.name,
+            g.where && all.some(o => o.id !== g.id && o.name === g.name) ? `${g.name} (${g.where})` : g.name,
             !hidden.groups.includes(g.id), () => this.toggle("groups", g.id)))))
       .child(h_flex().pt(12).px(8).gap(8).flex_none().flex_wrap()
         .child(this.button(t, "space-tools-all", "Show all", () => setShared("list.visibility", { machines: [], names: [], groups: [] })))
