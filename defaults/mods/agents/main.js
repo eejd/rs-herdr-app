@@ -63,6 +63,7 @@ const kidStatus = (k, listed) => {
 const SORTS = [
   { id: "priority", label: "Priority", icon: "clock" },
   { id: "grouped", label: "Grouped by space", icon: "layers" },
+  { id: "space-group", label: "Grouped by SpaceGroup", icon: "layers" },
 ];
 const sortOf = () => SORTS.find((s) => s.id === shared("agents.sort")) ?? SORTS[0];
 const SECTION = { 4: "Needs you", 3: "Done", 2: "Working", 1: "Idle" };
@@ -234,9 +235,31 @@ export default class Agents extends View {
     const now = Date.now();
     this.track(inventory, now);
     const byPriority = sort.id === "priority";
+    // Spaces in one SpaceGroup make one group, however far apart they are.
+    const byGroup = sort.id === "space-group";
+    const spaceById = new Map(byGroup ? spaces().map((s) => [s.id, s]) : []);
+    const groupKey = (a) => {
+      const group = spaceById.get(a.space)?.space_group;
+      return group ? `group:${group.id}` : `space:${a.space}`;
+    };
     // A helper's done is its own row's news: it doesn't pull a working parent out of Working.
     const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
     const arrange = (listedAgents, live) => {
+      if (byGroup) {
+        // A helper placed in another group has its own row there.
+        const placed = new Map(listedAgents.map((a) => [a.address, groupKey(a)]));
+        const all = new Map(live.map((k) => [k.address, k]));
+        // Its tree is the nearest ancestor's that has a row: that one's group counts.
+        const above = (k) => {
+          const seen = new Set();
+          for (let p = k.parent; p && !seen.has(p); p = all.get(p)?.parent) {
+            if (placed.has(p)) return placed.get(p);
+            seen.add(p);
+          }
+        };
+        live = live.map((k) => placed.has(k.address) && ![undefined, placed.get(k.address)].includes(above(k))
+          ? { ...k, parent: null } : k);
+      }
       // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
       // it, it gets no row of its own, unless it's pinned.
       const nested = new Set(collapsed ? [] : listedAgents.flatMap((a) => this.tree(live, a.address).map((s) => s.t.address)));
@@ -245,8 +268,17 @@ export default class Agents extends View {
       const rankOf = (a) => urgency.get(a.address);
       if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
       const pinned = list.filter((a) => a.pinned);
-      const rest = list.filter((a) => !a.pinned);
-      return { list: [...pinned, ...rest], pinned, rest, rankOf };
+      let rest = list.filter((a) => !a.pinned);
+      if (byGroup) {
+        const grouped = new Map();
+        for (const a of rest) {
+          const key = groupKey(a);
+          if (!grouped.has(key)) grouped.set(key, []);
+          grouped.get(key).push(a);
+        }
+        rest = [...grouped.values()].flat();
+      }
+      return { list: [...pinned, ...rest], pinned, rest, rankOf, live };
     };
     let view = arrange(inventory, all);
     // Shortcuts step through every agent, filtered or not.
@@ -259,6 +291,7 @@ export default class Agents extends View {
       view = arrange(shownAgents, all);
     }
     const { list, pinned, rest, rankOf } = view;
+    all = view.live;
     const tabCounts = new Map();
     for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
 
@@ -318,7 +351,8 @@ export default class Agents extends View {
       const pic = icon(a.program, 16, t.foreground);
       const more = detail.get(a.address);
       // An agent on another machine (`vps/t7`) says which.
-      const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+      // A SpaceGroup's rows are from several machines and spaces: each says which.
+      const machine = a.address.includes("/") ? a.address.split("/")[0] : byGroup ? "This computer" : null;
       if (collapsed) {
         return h_flex()
           .id(`ag-${a.address}`)
@@ -357,7 +391,7 @@ export default class Agents extends View {
         .child(svg(`mods/workspace-chrome/${isPinned ? "pin-off" : "pin"}.svg`).size(13));
       // Under a space header the space goes without saying; an automatic tab number says nothing.
       // Without a space header above (priority, pinned) the row names its space.
-      const full = byPriority || isPinned;
+      const full = byPriority || byGroup || isPinned;
       const name = full ? a.space_name || label(a) : more ?? (/^\d+$/.test(label(a)) ? a.program?.name || label(a) : label(a));
       return h_flex()
         .id(`ag-${a.address}`)
@@ -397,9 +431,9 @@ export default class Agents extends View {
     const groups = pinned.length ? [{ id: "pinned", label: "Pinned", status: null, members: pinned }] : [];
     for (const a of rest) {
       const r = rankOf(a) || RANK.idle;
-      const id = byPriority ? `sec-${r}` : `sp-${a.space}`;
+      const id = byPriority ? `sec-${r}` : byGroup ? groupKey(a) : `sp-${a.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(a);
-      else groups.push({ id, label: byPriority ? SECTION[r] : a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
+      else groups.push({ id, label: byPriority ? SECTION[r] : (byGroup && spaceById.get(a.space)?.space_group?.name) || a.space_name || "", status: byPriority ? SECTION_STATUS[r] : null, members: [a] });
     }
 
     // A group's header; it folds the group. Folded, it says how many and the most urgent state.
@@ -457,7 +491,7 @@ export default class Agents extends View {
                 .text_size(11)
                 .text_color(t.dim)
                 .hover((s) => s.text_color(t.foreground))
-                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }))
+                .on_click(() => openOverlay({ mod: "agents", kind: "popup", width: 220, height: 180, props: { sortMenu: true } }))
                 .tooltip(`Sort agents: ${sort.label}`)
                 .child(svg(`mods/workspace-chrome/${sort.icon}.svg`).size(14)),
             ),

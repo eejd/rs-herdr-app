@@ -351,7 +351,7 @@ export class SpaceList {
   }
 
   menu(w) {
-    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 300, props: { menu: "space", space: w.id } });
+    openOverlay({ mod: "sheet-side", kind: "popup", width: 216, height: 420, props: { menu: "space", space: w.id } });
   }
 
   orderingDue(now, ms) {
@@ -593,6 +593,7 @@ export class SpaceList {
         cx.notify();
       })
       .on_mouse_down("right", () => this.menu(w))
+      .when(Boolean(w.space_group), (el) => el.tooltip(`SpaceGroup: ${w.space_group.name}`))
       .child(
         h_flex()
           .gap(9)
@@ -620,7 +621,7 @@ export class SpaceList {
       .when(!w.active, (el) => el.hover((s) => s.bg(t.hover)))
       .on_click(() => run("space.select", { id: w.id }))
       .on_mouse_down("right", () => this.menu(w))
-      .tooltip(w.name)
+      .tooltip(w.space_group ? `${w.name} · SpaceGroup: ${w.space_group.name}` : w.name)
       // The same mark as the open list (the color dot a size up), so a folded space is still recognised.
       .child(lettersOn() ? letterMark(w.name, fill, 18, 10.5)
         : emoji ? div().text_size(14).child(emoji)
