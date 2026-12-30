@@ -496,6 +496,7 @@ export default class Dialog {
 
   renderTaskman(u) {
     const tasks = this.tasks();
+    const filtered = !tasks.length && terminals().some((t) => t.state !== "finished");
     if (this.sel >= tasks.length) this.sel = Math.max(0, tasks.length - 1);
     const list = v_flex()
       .id("tasks")
@@ -522,7 +523,9 @@ export default class Dialog {
             .child(div().flex_1().truncate().child(`${t.name}${t.status ? ` (${t.status})` : ""}`))
             .child(div().text_color(i === this.sel ? C.selectText : C.gray).child(t.address)),
         ),
-      );
+      )
+      .when(filtered, (el) => el.child(div().id("tasks-filtered").px(u(2)).text_color(C.gray).cursor_pointer()
+        .on_click(() => run("mod.open", { name: "space-tools" })).child("Nothing matches the visibility filters")));
     return v_flex()
       .p(u(10))
       .gap(u(10))

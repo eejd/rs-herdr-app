@@ -250,7 +250,8 @@ export default class Agents extends View {
     };
     let view = arrange(inventory, all);
     // Shortcuts step through every agent, filtered or not.
-    setAgentOrder(view.list.map((a) => a.address));
+    const order = view.list.map((a) => a.address);
+    setAgentOrder(order);
     if (filters.any) {
       const hidden = hiddenTerminals(filters, all, spaces(), panes());
       const shownAgents = inventory.filter((a) => !hidden(a.address, a.space));
@@ -331,7 +332,7 @@ export default class Agents extends View {
           .when(a.focused, (el) => el.bg(t.selected))
           .hover((s) => s.bg(t.hover))
           .on_click(() => run("pane.focus", { pane: a.pane }))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1)))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().text_right().text_color(a.focused ? t.foreground : t.muted).child(String(order.indexOf(a.address) + 1)))
           .child(h_flex().w(14).flex_none().items_center().justify_center().child(this.status(t, a, true)));
       }
       const when = this.since(a);

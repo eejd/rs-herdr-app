@@ -389,7 +389,10 @@ export default class Spaces extends View {
     }
     const machineNames = [null, ...remote].filter((m) => visibleMachine(m, filters));
     if (!machineNames.length) return [filtered()];
-    return machineNames.flatMap((m) => {
+    // Every space is on a filtered machine: the headers left say nothing about it.
+    const notice = !rows.length && all.length && !machineNames.some((m) => all.some((r) => (r.w.machine ?? null) === m))
+      ? [filtered()] : [];
+    const items = machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
       const machine = this.machines.find(k => k.name === m) ?? repair?.machine;
@@ -451,6 +454,7 @@ export default class Spaces extends View {
       before += items.length;
       return items;
     });
+    return [...notice, ...items];
   }
 
   // Only what's unusual, after the name: "herdr \u00b7 spike \u21912 \u21931". The repo or

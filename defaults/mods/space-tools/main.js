@@ -19,7 +19,8 @@ function find(node, id) {
 function rules() {
   const saved = shared("list.visibility");
   const list = key => Array.isArray(saved?.[key]) ? saved[key] : [];
-  return { saved: saved ?? {}, machines: list("machines"), names: list("names") };
+  // Skips ill-typed values, as the lists do.
+  return { saved: saved ?? {}, machines: list("machines").filter(m => m === null || typeof m === "string"), names: list("names").filter(n => typeof n === "string") };
 }
 
 export default class SpaceTools extends View {

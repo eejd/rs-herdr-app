@@ -291,7 +291,8 @@ export class AgentList {
     };
     let view = arrange(list, all);
     // Shortcuts step through every agent, filtered or not.
-    setAgentOrder(view.ordered.map(({ agent }) => agent.address));
+    const order = view.ordered.map(({ agent }) => agent.address);
+    setAgentOrder(order);
     const filters = visibility();
     if (filters.any) {
       const hidden = hiddenTerminals(filters, all, spaces(), panes());
@@ -301,10 +302,10 @@ export class AgentList {
     const { helpers, pinned, rest, ordered } = view;
     if (!ordered.length && list.length) return [filteredRow(t, "agents-filtered", rail)];
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+    if (rail) return ordered.map(({ agent: a }) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(order.indexOf(a.address) + 1))))
       .child(mark(t, a.status, true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));

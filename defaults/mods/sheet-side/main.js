@@ -1,10 +1,10 @@
 import { View, div, image } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, panes, props, run, spaces, terminals, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold } from "./sidebar.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold, unfoldIfDragged } from "./sidebar.js";
 import { visibility, hiddenTerminals } from "./visibility.js";
 
 export default class SheetSide extends View {
@@ -101,6 +101,13 @@ export default class SheetSide extends View {
       .child(h_flex().flex_none().items_center().child(visibilityButton).child(settings));
   }
 
+  // Folding has no shortcut, so the heading's controls take keyboard focus.
+  headButton(t, id, glyph, label, action) {
+    return Button.new(id).size(26).flex_none().flex().items_center().justify_center().rounded(7)
+      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
+  }
+
   newSpaceButton(t) {
     return this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"));
   }
@@ -116,9 +123,9 @@ export default class SheetSide extends View {
   panelHead(t, panel, narrow) {
     const title = panel === "spaces" ? "Spaces" : "Agents";
     const folded = Boolean(findNode(layout(), `${panel}-rows`)?.hidden);
-    const fold = this.button(t, `sheet-${panel}-fold`, folded ? "chevron-right" : "chevron-down",
+    const fold = this.headButton(t, `sheet-${panel}-fold`, folded ? "chevron-right" : "chevron-down",
       `${folded ? "Unfold" : "Fold"} ${title}`, () => toggleFold(panel));
-    const hide = this.button(t, `sheet-${panel}-hide`, "eye-off", `Hide ${title}`, () => run("layout.hide", { id: panel }));
+    const hide = this.headButton(t, `sheet-${panel}-hide`, "eye-off", `Hide ${title}`, () => run("layout.hide", { id: panel }));
     if (narrow) return h_flex().size_full().items_center().justify_center().child(fold.w(22)).child(hide.w(22));
     return h_flex().size_full().px(8).items_center().gap(2).text_size(11.5).font_medium().text_color(t.dim)
       .child(fold)
@@ -193,6 +200,7 @@ export default class SheetSide extends View {
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
     if (this.part === "top") rememberWidth(root, node);
+    if (this.part === "spaces-head" || this.part === "agents-head") unfoldIfDragged(root, this.part.slice(0, -"-head".length));
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);

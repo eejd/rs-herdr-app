@@ -204,7 +204,8 @@ export default class Taskbar {
     }));
     const filters = visibility();
     const inventory = spaces();
-    const spaceItems = inventory.filter((p) => visibleSpace(p, filters)).map((p, i) => ({
+    // Access keys follow the whole list, so filtering never moves one to another space.
+    const spaceItems = inventory.map((p, i) => ({ p, i })).filter(({ p }) => visibleSpace(p, filters)).map(({ p, i }) => ({
       label: `${i < 9 ? `&${i + 1} ` : ""}${p.name}`,
       icon: p.active ? "folder-open" : "folder",
       act: { run: ["space.select", { id: p.id }] },
