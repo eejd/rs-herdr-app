@@ -65,6 +65,12 @@ export default class SpaceTools extends View {
     const actions = space ? [...groups.filter(g => g.joinable).map(g => ({ key: g.id, run: () => join(g) })), { key: "create", run: create }] : [];
     this.at = Math.min(this.at, Math.max(0, actions.length - 1));
     const selected = actions[this.at]?.key;
+    // Offline groups above the first one to join may fill the list.
+    if (!this.revealed && groups.length) {
+      this.revealed = true;
+      const row = groups.findIndex(g => g.id === selected);
+      if (row >= 0) this.scroll.scroll_to_item(row);
+    }
     return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup", (e, cx) => {
       if (e.key === "up" || e.key === "down") {
         this.at = (this.at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length);
@@ -111,13 +117,16 @@ export default class SpaceTools extends View {
     setShared("list.visibility", { ...saved, [key]: list.includes(value) ? list.filter(v => v !== value) : [...new Set([...list, value])] });
   }
 
-  row(t, id, label, shown, onClick) {
-    return h_flex().id(id).h(30).flex_none().px(8).gap(9).items_center().rounded(7).cursor_pointer()
+  row(t, id, label, shown, onClick, detail) {
+    return h_flex().id(id).min_h(30).py(3).flex_none().px(8).gap(9).items_center().rounded(7).cursor_pointer()
       .hover(s => s.bg(t.hover)).on_click(onClick)
       .child(h_flex().size(15).flex_none().items_center().justify_center().rounded(4).border_1()
         .border_color(shown ? t.solid : t.input).bg(shown ? t.solid : t.background)
         .when(shown, el => el.child(svg("mods/workspace-chrome/check.svg").size(11).text_color(t.solid_foreground))))
-      .child(div().flex_1().min_w(0).truncate().text_color(shown ? t.foreground : t.dim).child(label));
+      .child(v_flex().flex_1().min_w(0)
+        .child(div().truncate().text_color(shown ? t.foreground : t.dim).child(label))
+        // On its own line, whole: it is what tells two groups of one name apart.
+        .when(Boolean(detail), el => el.child(div().text_size(11.5).text_color(t.dim).child(detail))));
   }
 
   button(t, id, label, onClick) {
@@ -160,9 +169,9 @@ export default class SpaceTools extends View {
         .when(groups.length + gone.length > 0, el => el.child(section("SpaceGroups")))
         .children([...groups.map(g => ({ id: g.id, ...seen[g.id] })), ...gone.map(id => ({ id, name: "Unavailable SpaceGroup", ...this.labels[id] }))]
           // Two groups may share a name: then each says where its spaces are, or were.
-          .map((g, _i, all) => this.row(t, `visible-group-${g.id}`,
-            g.where && all.some(o => o.id !== g.id && o.name === g.name) ? `${g.name} (${g.where})` : g.name,
-            !hidden.groups.includes(g.id), () => this.toggle("groups", g.id)))))
+          .map((g, _i, all) => this.row(t, `visible-group-${g.id}`, g.name,
+            !hidden.groups.includes(g.id), () => this.toggle("groups", g.id),
+            all.some(o => o.id !== g.id && o.name === g.name) ? g.where : null))))
       .child(h_flex().pt(12).px(8).gap(8).flex_none().flex_wrap()
         .child(this.button(t, "space-tools-all", "Show all", () => setShared("list.visibility", { machines: [], names: [], groups: [] })))
         .children(panels.map(([id, label]) => this.button(t, `space-tools-${id}`, label, () => this.showPanel(id)))));
