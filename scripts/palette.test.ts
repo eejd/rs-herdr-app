@@ -28,6 +28,7 @@ let disk: Record<string, string> = {};
 const shipped = [["graphite", false], ["ink", false], ["moss", false], ["paper", true], ["atom-one-dark", false], ["mine-light", true], ["win98", true]];
 const values = {
   View: class {}, div: element, svg: (path: string) => { icons.push(path); return element(); }, v_flex: element, h_flex: element, Input: { new: element }, theme: () => ({}), keys: () => [], win: () => ({ platform }),
+  layout: () => ({ id: "root", children: [] }),
   commands: () => [
     { name: "app.theme", args: [{ name: "name", required: true }], about: "Use a theme." },
     { name: "mod.open", args: [{ name: "name", required: true }], about: "Open a mod." },

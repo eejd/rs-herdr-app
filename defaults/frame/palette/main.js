@@ -9,7 +9,7 @@
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
 import { exists, readdir, readFile } from "fs/promises";
-import { appHome, commands, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
+import { appHome, commands, layout, layouts, keys, run, theme, themes, settings, props, closeOverlay, openOverlay, shared, window as win } from "herdr";
 
 // The list keeps one height while you move: rows and group titles have fixed
 // heights, and the window shows as many as fit in LIST_H.
@@ -164,6 +164,12 @@ function entries(mods = []) {
     if (Boolean(light) === dark || (name !== shared("layout") && shown.includes(name))) continue;
     list.push({ name: "app.theme", args: { name }, group: "App", title: `Theme: ${name.replace(/-/g, " ")}`, words: "colors look" });
   }
+  // The sidebar's lists, where the layout has them.
+  const root = layout();
+  const has = (node, id) => node?.id === id || Boolean(node?.children?.some((child) => has(child, id)));
+  for (const [id, title] of [["spaces", "Toggle Spaces panel"], ["agents", "Toggle Agents panel"]]) {
+    if (has(root, id)) list.push({ name: "layout.toggle", args: { id }, group: "Layout", title, words: "show hide sidebar" });
+  }
   // Anything new in the app shows up too, until it gets a better name here.
   const named = new Set(NAMED.map(([n]) => n));
   for (const c of known.values()) {
@@ -196,7 +202,7 @@ function keyOf(e, bound) {
     if (!e.modArgs || (!other.length && shorthand)) want = `${e.name}:${value}`;
   }
   for (const { section, keys, action } of bound) {
-    if (section !== "global") continue;
+    if (section !== "global" && section !== `layout:${shared("layout")}`) continue;
     if (action === want) return keys;
     if (e.modArgs && action.startsWith("{")) {
       try {

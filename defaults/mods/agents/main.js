@@ -3,6 +3,7 @@
 import { View, div, image, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, run, theme, shared, setShared, setAgentOrder, openOverlay, closeOverlay, props, window, layout } from "herdr";
+import { visibility, hiddenTerminals, visibleTerminals, filteredRow } from "./visibility.js";
 
 function find(node, id) {
   if (node?.id === id) return node;
@@ -224,29 +225,41 @@ export default class Agents extends View {
     if (props()?.sortMenu) return this.sortMenu(t);
     const collapsed = narrow();
     const sort = sortOf();
-    let list = agents();
-    this.listed = new Map(list.map((a) => [a.address, a.status]));
-    const all = terminals();
+    const filters = visibility();
+    const inventory = agents();
+    this.listed = new Map(inventory.map((a) => [a.address, a.status]));
+    let all = terminals();
     this.migratePins(all);
     const shown = focused()?.agent;
     const now = Date.now();
-    this.track(list, now);
-    // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
-    // it, it gets no row of its own, unless it's pinned.
-    const nested = new Set(collapsed ? [] : list.flatMap((a) => this.tree(all, a.address).map((s) => s.t.address)));
-    list = list.filter((a) => a.pinned || !nested.has(a.address));
-    const tabCounts = new Map();
-    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
+    this.track(inventory, now);
     const byPriority = sort.id === "priority";
     // A helper's done is its own row's news: it doesn't pull a working parent out of Working.
     const kidRank = (k) => { const s = kidStatus(k, this.listed); return RANK[s === "done" ? "idle" : s] ?? 0; };
-    const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(all, a.address).map((s) => kidRank(s.t)))]));
-    const rankOf = (a) => urgency.get(a.address);
-    if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
-    const pinned = list.filter((a) => a.pinned);
-    const rest = list.filter((a) => !a.pinned);
-    list = [...pinned, ...rest];
-    setAgentOrder(list.map((a) => a.address));
+    const arrange = (listedAgents, live) => {
+      // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
+      // it, it gets no row of its own, unless it's pinned.
+      const nested = new Set(collapsed ? [] : listedAgents.flatMap((a) => this.tree(live, a.address).map((s) => s.t.address)));
+      let list = listedAgents.filter((a) => a.pinned || !nested.has(a.address));
+      const urgency = new Map(list.map((a) => [a.address, Math.max(this.rank(a), ...this.tree(live, a.address).map((s) => kidRank(s.t)))]));
+      const rankOf = (a) => urgency.get(a.address);
+      if (byPriority) list = [...list].sort((x, y) => rankOf(y) - rankOf(x) || this.since(y) - this.since(x) || y.seq - x.seq);
+      const pinned = list.filter((a) => a.pinned);
+      const rest = list.filter((a) => !a.pinned);
+      return { list: [...pinned, ...rest], pinned, rest, rankOf };
+    };
+    let view = arrange(inventory, all);
+    // Shortcuts step through every agent, filtered or not.
+    setAgentOrder(view.list.map((a) => a.address));
+    if (filters.any) {
+      const hidden = hiddenTerminals(filters, all, spaces(), panes());
+      const shownAgents = inventory.filter((a) => !hidden(a.address, a.space));
+      all = visibleTerminals(all, hidden, new Set(shownAgents.map((a) => a.address)));
+      view = arrange(shownAgents, all);
+    }
+    const { list, pinned, rest, rankOf } = view;
+    const tabCounts = new Map();
+    for (const a of list) tabCounts.set(a.tab, (tabCounts.get(a.tab) ?? 0) + 1);
 
     const withKids = (a, i) => {
       const subs = collapsed ? [] : this.tree(all, a.address);
@@ -449,7 +462,8 @@ export default class Agents extends View {
             ),
         ),
       )
-      .when(list.length === 0 && !collapsed, (el) =>
+      .when(list.length === 0 && inventory.length > 0, (el) => el.child(filteredRow(t, "agents-filtered", collapsed)))
+      .when(inventory.length === 0 && !collapsed, (el) =>
         el.child(div().px(12).text_size(12).text_color(t.dim).child("No agent status yet. Agents show up here when they report their status. Older versions and agents inside tmux may not.")),
       )
       .child(v_flex().id("ag-list").flex_1().min_h(0).px(collapsed ? 0 : 8).overflow_y_scrollbar().mode("always").children(rows))

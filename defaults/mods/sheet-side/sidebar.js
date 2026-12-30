@@ -51,3 +51,33 @@ export function toggleSidebar() {
   if (sidebarMode() === "hide") hideSidebar();
   else resizeSidebar(railWidth());
 }
+
+// The Spaces and Agents lists are `spaces`/`agents` nodes holding a `-head` and `-rows`
+// block. A personal layout saved before that keeps one block and its own heading.
+export const splitPanel = (root, panel) => {
+  const node = findNode(root, panel);
+  return node && findNode(node, `${panel}-head`) && findNode(node, `${panel}-rows`) ? node : null;
+};
+export const panelGone = (root, panel) => {
+  const node = findNode(root, panel);
+  return !node || Boolean(node.hidden || findNode(node, `${panel}-rows`)?.hidden);
+};
+
+const FOLDED_HEIGHT = 32;
+const foldKey = panel => JSON.stringify(["sidebar.list-size", shared("layout"), panel]);
+
+// Folding shrinks the list to its heading and remembers its span for unfolding.
+export function toggleFold(panel) {
+  const node = splitPanel(layout(), panel);
+  if (!node) return;
+  const rows = { id: `${panel}-rows` };
+  if (findNode(node, rows.id).hidden) {
+    const saved = shared(foldKey(panel));
+    run("layout.show", rows);
+    run("layout.resize", { id: panel, ...(typeof saved?.px === "number" ? { px: saved.px } : { weight: saved?.weight ?? 1 }) });
+    return;
+  }
+  setShared(foldKey(panel), node.size ?? { weight: 1 });
+  run("layout.hide", rows);
+  run("layout.resize", { id: panel, px: FOLDED_HEIGHT });
+}

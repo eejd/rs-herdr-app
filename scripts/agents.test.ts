@@ -1,8 +1,11 @@
 import { test, expect } from "bun:test";
 import { readFile } from "node:fs/promises";
 
+// The mod's own visibility helpers, inlined like its other code.
+const visibilitySource = (await readFile(new URL("../defaults/mods/agents/visibility.js", import.meta.url), "utf8"))
+  .replace(/^import .*;\n/gm, "").replace(/^export /gm, "");
 const source = (await readFile(new URL("../defaults/mods/agents/main.js", import.meta.url), "utf8"))
-  .replace(/^import .*;\n/gm, "").replace("export default class Agents", "class Agents");
+  .replace(/^import .*;\n/gm, "").replace("export default class Agents", `${visibilitySource}class Agents`);
 
 function harness(pins: string[], globals: Record<string, unknown> = {}) {
   const data = new Map([["pins", JSON.stringify(pins)]]);

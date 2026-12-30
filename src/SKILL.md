@@ -178,6 +178,10 @@ those files or the generated guide. The app rewrites them on start.
   the sidebar to a narrow rail or hide it. Space marks use colors or letters.
   Helpers start shown or folded in the agents list, and Herdr remembers your
   own folds.
+- The sidebar's Spaces and Agents lists can be folded or hidden
+  (`layout.toggle {"id":"spaces"}` or `"agents"`), and filtered by machine or
+  space name (`mod.open {"name":"space-tools"}`). A filtered row is only left
+  out of the lists: `herdr-app ls` still reports everything.
 - A layout can declare switches and short choices with root `options`.
   Settings > Look shows them for the active layout. Choices live in
   `settings.json` under `layouts.<layout name>`. Mods read the resolved

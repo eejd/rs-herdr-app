@@ -188,7 +188,11 @@ fn fixture(populated: bool, props: Value, update: Value) -> BTreeMap<String, Val
     values
 }
 
-fn module(values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+fn module(mut values: BTreeMap<String, Value>, calls: Rc<RefCell<Calls>>) -> HostModule {
+    // A scenario's starting `shared` values.
+    if let Some(Value::Object(seed)) = values.remove("shared") {
+        calls.borrow_mut().shared.extend(seed);
+    }
     let settings_frame = values.contains_key("unavailableLayoutOptions");
     let mut module = HostModule::new("herdr");
     for (name, value) in values {
@@ -632,8 +636,10 @@ fn herdr_sidebar_renders_its_lists_and_menus(cx: &mut TestAppContext) {
     cx.update(herdr_shell::init);
     let staged = Staged::new();
     for (props, expected) in [
-        (json!({"part":"spaces"}), "Spaces"),
-        (json!({"part":"agents"}), "Agents"),
+        (json!({"part":"spaces-head"}), "Spaces"),
+        (json!({"part":"spaces"}), "Local"),
+        (json!({"part":"agents-head"}), "Agents"),
+        (json!({"part":"agents"}), "agent-t1"),
         (json!({"part":"top"}), "Search"),
         (json!({"part":"foot"}), "This computer"),
         (json!({"menu":"machines"}), "Manage machines"),
@@ -1987,4 +1993,60 @@ fn status_bar_counts_agents_in_the_singular_and_the_plural(cx: &mut TestAppConte
     let tree = describe_with_values(cx, &staged, "mods/workspace-status", two, None).unwrap();
     assert!(tree.contains("2 agents"), "two agents are plural: {tree}");
     assert!(tree.contains("2 need you") && !tree.contains("2 needs you"), "two blocked agents need you: {tree}");
+}
+
+/// Filtered rows leave the lists, and a list they empty says so.
+#[gpui::test]
+fn list_visibility_filters_shipped_lists(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let render = |cx: &mut TestAppContext, entry: &str, props: Value, filters: Value| {
+        let mut values = fixture(true, props, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        values.insert("shared".into(), json!({"list.visibility": filters}));
+        describe_with_values(cx, &staged, entry, values, None).unwrap()
+    };
+    let spaces = json!({"part":"spaces"});
+    let agents = json!({"part":"agents"});
+    let names: Vec<Value> = fixture(true, props(), updates("current", "current"))["spaces"]
+        .as_array().unwrap().iter().map(|s| s["name"].clone()).collect();
+    for (entry, props, id) in [("mods/sheet-side", &spaces, "space-s1"), ("mods/spaces", &Value::Null, "space-s1")] {
+        let shown = render(cx, entry, props.clone(), json!({}));
+        assert!(shown.contains(id), "{entry}: {shown}");
+        let hidden = render(cx, entry, props.clone(), json!({"names": names}));
+        assert!(!hidden.contains(id) && hidden.contains("spaces-filtered"), "{entry}: {hidden}");
+    }
+    for (entry, props) in [("mods/sheet-side", &agents), ("mods/agents", &Value::Null)] {
+        let hidden = render(cx, entry, props.clone(), json!({"machines": [null]}));
+        assert!(hidden.contains("agents-filtered"), "{entry}: {hidden}");
+    }
+}
+
+/// A folded or hidden list is recovered from its heading or the footer; a saved
+/// one-block layout keeps its own heading.
+#[gpui::test]
+fn list_visibility_panel_headings_and_window(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    for (entry, props, expected) in [
+        ("mods/sheet-side", json!({"part":"spaces-head"}), "sheet-spaces-fold"),
+        ("mods/sheet-side", json!({"part":"agents-head"}), "sheet-agents-hide"),
+        ("mods/sheet-side", json!({"menu":"machine","machine":null}), "Hide this computer"),
+        ("mods/space-tools", Value::Null, "Show all"),
+    ] {
+        let mut values = fixture(true, props, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        let tree = describe_with_values(cx, &staged, entry, values, None).unwrap();
+        assert!(tree.contains(expected), "{entry}: {tree}");
+    }
+    // Only a saved one-block list draws the heading's button in its body.
+    for one_block in [false, true] {
+        let mut values = fixture(true, json!({"part":"spaces"}), updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        if one_block {
+            values.insert("layout".into(), json!({"id":"root","children":[{"id":"sidebar","size":{"px":268},"children":[{"id":"spaces"}]}]}));
+        }
+        let tree = describe_with_values(cx, &staged, "mods/sheet-side", values, None).unwrap();
+        assert_eq!(tree.contains("sheet-new-space"), one_block, "{tree}");
+    }
 }

@@ -5,7 +5,8 @@
 
 import { div, svg } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import { spaces, panes, agents, run, shared, setShared, nextCommand, exec, layouts, home, settings, openOverlay, closeOverlay } from "herdr";
+import { spaces, panes, agents, run, shared, setShared, nextCommand, exec, layouts, home, settings, openOverlay, closeOverlay, terminals } from "herdr";
+import { visibility, visibleSpace, hiddenTerminals } from "./visibility.js";
 import {
   C, ASSETS, unit, root, bevel, button, etch, grip, icon, programIcon, sfx, apps, setApp, label, own,
   fitLayout, openMenu, openDialog, dither, perform,
@@ -201,7 +202,9 @@ export default class Taskbar {
       img: ico,
       act: { run: ["tab.new", { name, argv: [cmd] }] },
     }));
-    const spaceItems = spaces().map((p, i) => ({
+    const filters = visibility();
+    const inventory = spaces();
+    const spaceItems = inventory.filter((p) => visibleSpace(p, filters)).map((p, i) => ({
       label: `${i < 9 ? `&${i + 1} ` : ""}${p.name}`,
       icon: p.active ? "folder-open" : "folder",
       act: { run: ["space.select", { id: p.id }] },
@@ -236,7 +239,9 @@ export default class Taskbar {
           { label: "New Space...", icon: "folder", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", machines: true, command: { name: "space.new", args: {} } } } },
         ],
       },
-      { label: "&Spaces", icon: "documents", sub: spaceItems.length ? spaceItems : [{ label: "(Empty)", disabled: true }] },
+      { label: "&Spaces", icon: "documents", sub: spaceItems.length ? spaceItems
+        : inventory.length ? [{ label: "Nothing matches the filters...", act: { run: ["mod.open", { name: "space-tools" }] } }]
+        : [{ label: "(Empty)", disabled: true }] },
       {
         label: "S&ettings",
         icon: "settings",
@@ -398,7 +403,13 @@ export default class Taskbar {
   }
 
   tray(u) {
-    const list = agents().slice(0, 10);
+    const filters = visibility();
+    let list = agents();
+    if (filters.any) {
+      const hidden = hiddenTerminals(filters, terminals(), spaces(), panes());
+      list = list.filter((a) => !hidden(a.address, a.space));
+    }
+    list = list.slice(0, 10);
     const mute = shared("win98.mute") === true;
     const icons = list.map((a) => {
       const badge = a.status === "working" ? "hourglass" : a.status === "blocked" ? "warn-badge" : a.status === "done" ? "check-badge" : null;

@@ -251,31 +251,77 @@
           "children": [
             {
               "id": "spaces",
-              "type": "block",
+              "type": "column",
+              "resizable": false,
               "size": {
                 "weight": 1
               },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "spaces"
+              "min": 32,
+              "children": [
+                {
+                  "id": "spaces-head",
+                  "type": "block",
+                  "size": {
+                    "px": 32
+                  },
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "spaces-head"
+                    }
+                  }
+                },
+                {
+                  "id": "spaces-rows",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "spaces"
+                    }
+                  }
                 }
-              }
+              ]
             },
             {
               "id": "agents",
-              "type": "block",
+              "type": "column",
+              "resizable": false,
               "size": {
                 "weight": 1
               },
-              "min": 90,
-              "content": {
-                "mod": "sheet-side",
-                "props": {
-                  "part": "agents"
+              "min": 32,
+              "children": [
+                {
+                  "id": "agents-head",
+                  "type": "block",
+                  "size": {
+                    "px": 32
+                  },
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "agents-head"
+                    }
+                  }
+                },
+                {
+                  "id": "agents-rows",
+                  "type": "block",
+                  "size": {
+                    "weight": 1
+                  },
+                  "content": {
+                    "mod": "sheet-side",
+                    "props": {
+                      "part": "agents"
+                    }
+                  }
                 }
-              }
+              ]
             }
           ]
         },
