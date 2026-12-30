@@ -2,18 +2,33 @@
 // props { tab: "pane" | "tab" | "space" | "global", target }.
 // ↑/↓ move, Enter runs, Esc closes. An item is [label, command, args];
 // a command "worktree" opens the worktree dialog instead, "hide-named" filters
-// the space's name out of the lists.
+// the space's name out of the lists, "hide-group" its SpaceGroup, and "group"
+// opens the SpaceGroup chooser.
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
 import { run, props, closeOverlay, openOverlay, theme, keys, window, terminals, spaces, panes, exec, shared, setShared } from "herdr";
 
+function groupItems(id) {
+  const group = spaces().find((s) => s.id === id)?.space_group;
+  if (!group) return [["Add to SpaceGroup…", "group", { id }]];
+  return [
+    ["Change SpaceGroup…", "group", { id }],
+    ["Remove from SpaceGroup (no auto-join)", "space.group_leave", { id }],
+    ["Hide this SpaceGroup", "hide-group", { group: group.id }],
+  ];
+}
+
+function hide(key, value) {
+  const saved = shared("list.visibility") ?? {};
+  const list = Array.isArray(saved[key]) ? saved[key] : [];
+  if (!list.includes(value)) setShared("list.visibility", { ...saved, [key]: [...list, value] });
+}
+
 // Adds the space's name to the lists' visibility filters (see mods/space-tools).
 function hideNamed(id) {
   const name = spaces().find((s) => s.id === id)?.name;
-  const saved = shared("list.visibility") ?? {};
-  const names = Array.isArray(saved.names) ? saved.names : [];
-  if (name && !names.includes(name)) setShared("list.visibility", { ...saved, names: [...names, name] });
+  if (name) hide("names", name);
 }
 
 // Where a space is now: its first terminal's live folder, else where it was made.
@@ -76,6 +91,7 @@ function items(p, git) {
         ["Change folder…", "space.folder", { id: tg.id }],
         ...(git ? [["New worktree", "worktree", { space: tg.id, action: "new" }], ["Open worktree", "worktree", { space: tg.id, action: "open" }]] : []),
         ...(git === "linked" ? [["Remove worktree", "worktree", { space: tg.id, action: "remove" }]] : []),
+        ...groupItems(tg.id),
         ["Hide spaces with this name", "hide-named", { id: tg.id }],
         ["Close", "space.close", { id: tg.id }],
       ];
@@ -92,7 +108,7 @@ function items(p, git) {
 }
 
 function menuIcon(command, args) {
-  const name = command === "hide-named" ? "eye-off" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "space.folder" ? "folder" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
+  const name = command === "hide-named" || command === "hide-group" ? "eye-off" : command === "group" ? "layers" : command === "space.group_leave" ? "x" : command.endsWith(".close") ? "x" : command.endsWith(".rename") ? "square-pen" : command.endsWith(".new") ? "plus" : command === "space.folder" ? "folder" : command === "worktree" ? "git-branch" : command === "app.help" ? "terminal" : command === "app.theme" ? "settings" : command === "pane.split" ? (args?.direction === "down" ? "panel-bottom" : "panel-right") : command === "pane.zoom" ? "square" : "terminal";
   return `mods/workspace-chrome/${name}.svg`;
 }
 
@@ -167,11 +183,13 @@ export default class Menu extends View {
       });
   }
 
-  choose(i, cx) {
-    const it = items(props(), this.git)[i];
+  // The item as drawn: the list may have changed under the pointer since.
+  choose(it, cx) {
     if (!it) return;
     closeOverlay(props()?.overlay);
     if (it[1] === "hide-named") hideNamed(it[2].id);
+    else if (it[1] === "hide-group") hide("groups", it[2].group);
+    else if (it[1] === "group") openOverlay({ mod: "space-tools", kind: "dialog", width: 440, props: { mode: "group", id: it[2].id } });
     else if (it[1] === "worktree") openOverlay({ mod: "worktree", kind: "dialog", ...(it[2].action === "open" ? { width: 560, height: 480 } : { width: 440, height: 260 }), props: it[2] });
     else run(it[1], it[2]);
   }
@@ -190,7 +208,7 @@ export default class Menu extends View {
       .on_key_down((e, cx) => {
         if (e.key === "down") this.at = (this.at + 1) % list.length;
         else if (e.key === "up") this.at = (this.at + list.length - 1) % list.length;
-        else if (e.key === "enter") this.choose(this.at, cx);
+        else if (e.key === "enter") this.choose(list[this.at], cx);
         else if (e.key === "escape") closeOverlay(props().overlay);
         else return;
         cx.notify();
@@ -210,7 +228,7 @@ export default class Menu extends View {
             .text_color(t.foreground)
             .when(i === this.at, (el) => el.bg(t.selected))
             .hover((s) => s.bg(t.hover))
-            .on_click((_e, cx) => this.choose(i, cx))
+            .on_click((_e, cx) => this.choose(it, cx))
             .child(svg(menuIcon(it[1], it[2])).size(14).flex_none().text_color(t.muted))
             .child(div().flex_1().child(it[0]))
             .child(div().text_size(11).text_color(t.dim).child(shortcut(it[1], it[2])))),

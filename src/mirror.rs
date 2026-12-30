@@ -119,6 +119,12 @@ impl Document {
         }
     }
 
+    /// Each saved space: its id on its core, its saved name and the fields
+    /// this build keeps as they are.
+    pub fn saved_spaces(&self) -> impl Iterator<Item = (&str, &str, &serde_json::Map<String, serde_json::Value>)> {
+        self.spaces.iter().map(|s| (s.id.as_str(), s.name.as_str(), &s.rest))
+    }
+
     pub fn replace(&self, model: &mut Model, machine: Option<&str>) {
         let view = View::capture(model);
         let at = model.spaces.iter().position(|s| s.machine.as_deref() == machine).unwrap_or(model.spaces.len());
@@ -145,6 +151,47 @@ impl Document {
         model.order_spaces();
         view.apply(model);
     }
+}
+
+/// Gives each explicitly named space with no group the one group that spaces of
+/// the same saved name on other machines are in. Creates nothing; with none or
+/// several, leaves it. Everything is read from saved documents before anything
+/// changes, so a space joined now seeds nothing in the same pass.
+pub fn auto_join(model: &mut Model, saved: &[(Option<&str>, &Document)]) -> bool {
+    use crate::model::{space_group_of, space_group_open};
+    let mut joins = Vec::new();
+    for space in &model.spaces {
+        let name = space.name.trim();
+        if name.is_empty() || !space_group_open(&space.rest) {
+            continue;
+        }
+        let machine = space.machine.as_deref();
+        let own = local(&space.id, machine);
+        let unchanged = saved.iter().any(|(m, d)| {
+            *m == machine && d.saved_spaces().any(|(id, n, rest)| id == own && n.trim() == name && space_group_open(rest))
+        });
+        if !unchanged {
+            continue;
+        }
+        let mut groups = saved
+            .iter()
+            .filter(|(m, _)| *m != machine)
+            .flat_map(|(_, d)| d.saved_spaces())
+            .filter(|(_, n, _)| n.trim() == name)
+            .filter_map(|(_, _, rest)| space_group_of(rest));
+        let Some(first) = groups.next() else { continue };
+        if groups.any(|g| g.id != first.id) {
+            continue;
+        }
+        let label = model.space_group_label(first.id).unwrap_or(first.name);
+        joins.push((space.id.clone(), first.id.to_owned(), label.to_owned()));
+    }
+    for (space, id, name) in &joins {
+        if let Some(space) = model.space_mut(space) {
+            space.join_space_group(crate::model::SpaceGroup { id, name });
+        }
+    }
+    !joins.is_empty()
 }
 
 impl View {
@@ -370,5 +417,86 @@ mod tests {
     #[test]
     fn fresh_ids_are_not_a_per_screen_counter() {
         assert_ne!(Model::default().fresh_id("p"), Model::default().fresh_id("p"));
+    }
+
+    const GROUP: &str = "sg0123456789abcdef0123456789abcdef";
+    const OTHER: &str = "sgfedcba9876543210fedcba9876543210";
+
+    fn doc(spaces: serde_json::Value) -> Document {
+        serde_json::from_value(serde_json::json!({ "spaces": spaces })).unwrap()
+    }
+
+    fn loaded(docs: &[(Option<&str>, &Document)]) -> Model {
+        let mut m = Model::default();
+        for (machine, d) in docs {
+            d.replace(&mut m, *machine);
+        }
+        m
+    }
+
+    fn entry(id: &str, name: &str, extra: serde_json::Value) -> serde_json::Value {
+        let mut entry = serde_json::json!({ "id": id, "name": name, "folder": "", "tabs": [] });
+        entry.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        entry
+    }
+
+    fn member(group: &str) -> serde_json::Value {
+        serde_json::json!({ "space_group": { "id": group, "name": "Platform" } })
+    }
+
+    #[test]
+    fn space_group_records_survive_and_unreadable_ones_are_no_group() {
+        for record in [serde_json::json!({ "id": "sgXYZ", "name": "x" }), serde_json::json!("newer"), serde_json::json!({ "id": GROUP, "name": " \n" })] {
+            let d = doc(serde_json::json!([entry("s", "API", serde_json::json!({ "space_group": record }))]));
+            let m = loaded(&[(Some("edge"), &d)]);
+            assert_eq!(m.spaces[0].space_group(), None);
+            assert_eq!(Document::capture(&m, Some("edge")), d);
+        }
+        let d = doc(serde_json::json!([entry("s", "API", member(GROUP))]));
+        let mut m = loaded(&[(None, &d), (Some("edge"), &d)]);
+        assert_eq!(m.spaces.iter().map(|s| s.space_group().unwrap().id).collect::<Vec<_>>(), [GROUP, GROUP]);
+        assert_ne!(m.spaces[0].id, m.spaces[1].id);
+        assert_eq!(Document::capture(&m, Some("edge")), d);
+        // Leaving opts out; joining again opts back in.
+        m.spaces[1].leave_space_group();
+        assert_eq!(m.spaces[1].space_group(), None);
+        assert!(!crate::model::space_group_open(&m.spaces[1].rest));
+        m.spaces[1].join_space_group(crate::model::SpaceGroup { id: OTHER, name: "Other" });
+        assert_eq!(m.spaces[1].space_group().unwrap().id, OTHER);
+        assert!(!m.spaces[1].rest.contains_key("space_group_auto_join"));
+    }
+
+    #[test]
+    fn space_group_auto_join_takes_the_one_group_of_that_name_elsewhere() {
+        let local = doc(serde_json::json!([
+            entry("new", "API", serde_json::json!({})),
+            entry("auto", "", serde_json::json!({})),
+            entry("out", "API", serde_json::json!({ "space_group_auto_join": false })),
+            entry("kept", "API", serde_json::json!({ "space_group": "newer" })),
+            entry("case", "api", serde_json::json!({})),
+        ]));
+        let edge = doc(serde_json::json!([entry("seed", " API ", member(GROUP))]));
+        let docs = [(None, &local), (Some("edge"), &edge)];
+        let mut m = loaded(&docs);
+        assert!(auto_join(&mut m, &docs));
+        let groups: Vec<_> = m.spaces.iter().filter(|s| s.machine.is_none()).map(|s| (s.id.as_str(), s.space_group().map(|g| g.id))).collect();
+        assert_eq!(groups, [("new", Some(GROUP)), ("auto", None), ("out", None), ("kept", None), ("case", None)]);
+        // Two groups of that name, a seed on the same machine only, or a name
+        // changed since it was saved: nothing to go on.
+        let two = doc(serde_json::json!([entry("a", "API", member(GROUP)), entry("b", "API", member(OTHER))]));
+        let docs = [(None, &local), (Some("edge"), &two)];
+        assert!(!auto_join(&mut loaded(&docs), &docs));
+        let same = doc(serde_json::json!([entry("new", "API", serde_json::json!({})), entry("seed", "API", member(GROUP))]));
+        let docs = [(None, &same)];
+        assert!(!auto_join(&mut loaded(&docs), &docs));
+        let docs = [(None, &local), (Some("edge"), &edge)];
+        let mut renamed = loaded(&docs);
+        renamed.space_mut("new").unwrap().name = "Web".into();
+        assert!(!auto_join(&mut renamed, &docs));
+        // A space joined in this pass is no seed for another machine's.
+        let far = doc(serde_json::json!([entry("x", "Web", serde_json::json!({}))]));
+        let near = doc(serde_json::json!([entry("y", "Web", serde_json::json!({}))]));
+        let docs = [(None, &far), (Some("edge"), &near)];
+        assert!(!auto_join(&mut loaded(&docs), &docs));
     }
 }
