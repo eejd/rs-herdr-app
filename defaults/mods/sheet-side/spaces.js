@@ -447,9 +447,8 @@ export class SpaceList {
     }
     const machineNames = [null, ...remote].filter(m => visibleMachine(m, filters));
     if (!machineNames.length) return [filtered()];
-    // Every space is on a filtered machine: the headers left say nothing about it.
-    const notice = !rows.length && all.length && !machineNames.some((m) => all.some((r) => (r.w.machine ?? null) === m))
-      ? [filtered()] : [];
+    // Nothing left anywhere: said once above the headers, whatever is folded.
+    const notice = !rows.length && all.length ? [filtered()] : [];
     const items = machineNames.flatMap((m) => {
       const mine = rows.filter((r) => (r.w.machine ?? null) === m);
       const repair = this.reconnecting[m];
@@ -505,8 +504,13 @@ export class SpaceList {
             .text_size(11).text_color(t.foreground).bg(t.raised).cursor_pointer().hover(s => s.bg(t.hover))
             .on_click((_e, cx) => { cx.stop_propagation(); cx.write_to_clipboard(login); this.copiedLogin = login; cx.notify(); })
             .child(this.copiedLogin === login ? "Copied" : "Copy")))] : [];
-      const emptied = !mine.length && all.some(r => (r.w.machine ?? null) === m);
-      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : [loading(m) ? loadingRow(m) : cell(emptied ? filtered() : empty)])];
+      // What an open group with no rows shows; nothing when the notice above says it.
+      const bare = () => {
+        if (loading(m)) return [loadingRow(m)];
+        if (!all.some((r) => (r.w.machine ?? null) === m)) return [cell(empty)];
+        return notice.length ? [] : [cell(filteredRow(t, `spaces-filtered-${m ?? "local"}`, collapsed))];
+      };
+      const items = [cell(head), ...guidance, ...(folded ? [] : mine.length ? mine.map(draw) : bare())];
       const first = folded ? -1 : mine.findIndex(r => r.w.active);
       if (first >= 0) this.activeAt = before + 1 + guidance.length + first;
       before += items.length;
