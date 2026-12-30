@@ -901,6 +901,17 @@ The main ones:
   Shift+click with a selection moves its end to the clicked cell, keeping its start.
   Terminals display Kitty graphics, including Unicode placeholder images used by
   programs such as yazi; partial images and scrolling follow the placeholder cells.
+- SpaceGroups (one identity for spaces on different machines; each space keeps
+  its own id and terminals): `space.group_create {id, name}`,
+  `space.group_join {id, group}`, `space.group_leave {id}`, and
+  `space.new {group}`. `id` is a space's exact id, `group` a SpaceGroup's (from
+  `spaces()[i].space_group` or `herdr-app ls`); a group can be joined while one
+  of its members is on a ready machine. Each returns `{space, space_group}`,
+  meaning this window accepted it. Leaving also turns auto-join off for that
+  space. The `space_group_auto_join` setting (Settings > Look, off) puts an
+  ungrouped, explicitly named space in the one group that spaces of that name on
+  other machines are in; it never makes a group, and waits until every
+  machine's layout is read.
 - Agents: `agent.next`, `agent.prev`, `agent.select {index}`, `agent.focus {terminal}`.
 - Layout: `layout.switch {name?}`, `layout.toggle {id}`, `layout.show {id}`, `layout.hide {id}`,
   `layout.resize {id, px | weight}`, `layout.select {stack, child}`, `layout.set {layout}`
@@ -1077,6 +1088,9 @@ What's about the user, never a look:
   pastes clipboard text. Middle-click pastes the clipboard on Windows and does
   nothing on macOS. Programs that capture the mouse still receive middle-clicks.
   Hold Shift while dragging in programs that capture the mouse.
+- `space_group_auto_join`: `true` puts an ungrouped, explicitly named space in
+  the one SpaceGroup that spaces of that name on your other machines are in
+  (default `false`; see Commands).
 - `pane_scrollbars`: `false` hides the scroll position thumb at a terminal
   pane's right edge (default `true`). It shows only when the pane has
   scrollback — never on the alternate screen (editors, pagers) — and

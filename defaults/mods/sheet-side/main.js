@@ -1,7 +1,7 @@
 import { View, div, image } from "gpui-kit";
 import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { agents, checking, keys, layout, openOverlay, panes, props, run, spaces, terminals, theme, updates, window } from "herdr";
-import { AgentList, groupedBySpace } from "./agents.js";
+import { AgentList, agentSort, sortLook } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
 import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold, tendFold, keepFoldSpans } from "./sidebar.js";
@@ -63,7 +63,7 @@ export default class SheetSide extends View {
       const hidden = hiddenTerminals(filters, terminals(), spaces(), panes());
       list = list.filter(a => !hidden(a.address, a.space));
     }
-    const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
+    const needs = agentSort() !== "priority" ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(6).items_center().child("Agents")
       .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
       .when(needs > 0, el => el.child(div().text_color(t.blocked).child(`${needs} ${needs === 1 ? "needs" : "need"} you`)));
@@ -113,10 +113,9 @@ export default class SheetSide extends View {
   }
 
   sortButton(t) {
-    const grouped = groupedBySpace();
-    return this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
-      `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const [glyph, label] = sortLook();
+    return this.button(t, "sheet-agent-sort", glyph, `Sort agents: ${label}`,
+      () => openOverlay({ mod: "agents", kind: "popup", width: 220, height: 180, props: { sortMenu: true } }));
   }
 
   // A list's heading in its own block, so it stays while the list is folded to it.

@@ -45,6 +45,55 @@ pub struct Space {
     pub rest: serde_json::Map<String, serde_json::Value>,
 }
 
+/// A shared identity for spaces on different machines, kept in each member's own
+/// document entry (`space_group`). Only the same id means the same group.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SpaceGroup<'a> {
+    pub id: &'a str,
+    pub name: &'a str,
+}
+
+/// A group name as stored: trimmed, 1 to 120 characters, no control characters.
+pub fn space_group_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && !name.chars().any(char::is_control) && name.chars().count() <= 120).then_some(name)
+}
+
+/// The membership a document entry records, if it is one this build reads.
+pub fn space_group_of(rest: &serde_json::Map<String, serde_json::Value>) -> Option<SpaceGroup<'_>> {
+    let record = rest.get("space_group")?;
+    let id = record.get("id")?.as_str()?;
+    let hex = id.strip_prefix("sg")?;
+    if hex.len() != 32 || !hex.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
+        return None;
+    }
+    Some(SpaceGroup { id, name: space_group_name(record.get("name")?.as_str()?)? })
+}
+
+/// Whether auto-join may give this entry a group: it has no record (not even one a
+/// newer build wrote) and nobody took it out of one.
+pub fn space_group_open(rest: &serde_json::Map<String, serde_json::Value>) -> bool {
+    rest.get("space_group").is_none_or(serde_json::Value::is_null)
+        && rest.get("space_group_auto_join").and_then(serde_json::Value::as_bool) != Some(false)
+}
+
+impl Space {
+    pub fn space_group(&self) -> Option<SpaceGroup<'_>> {
+        space_group_of(&self.rest)
+    }
+
+    pub fn join_space_group(&mut self, group: SpaceGroup<'_>) {
+        self.rest.insert("space_group".into(), serde_json::json!({ "id": group.id, "name": group.name }));
+        self.rest.remove("space_group_auto_join");
+    }
+
+    /// Takes it out of its group, and out of auto-join.
+    pub fn leave_space_group(&mut self) {
+        self.rest.remove("space_group");
+        self.rest.insert("space_group_auto_join".into(), false.into());
+    }
+}
+
 /// A closed space, so opening it again doesn't ask for its name.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Recent {
@@ -263,6 +312,12 @@ impl Model {
 
     fn tab_of_mut(&mut self, node: &str) -> Option<&mut Tab> {
         self.spaces.iter_mut().flat_map(|p| p.tabs.iter_mut()).find(|c| c.root.find(node).is_some())
+    }
+
+    /// The name a group goes by: its members' stored names are the same unless a
+    /// document was edited outside the app, then the smallest.
+    pub fn space_group_label(&self, id: &str) -> Option<&str> {
+        self.spaces.iter().filter_map(Space::space_group).filter(|g| g.id == id).map(|g| g.name).min()
     }
 
     /// Adds a space at the end and selects it.
@@ -699,6 +754,7 @@ pub fn space_json(m: &Model, p: &Space, index: usize, branch: Option<&str>, home
         "branch": branch,
         "active": m.active.as_deref() == Some(&p.id),
         "status": m.rollup(&all),
+        "space_group": p.space_group().map(|g| json!({ "id": g.id, "name": m.space_group_label(g.id) })),
         "tabs": tabs,
     })
 }

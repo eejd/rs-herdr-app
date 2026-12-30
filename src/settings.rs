@@ -406,6 +406,10 @@ pub struct Person {
     /// Allow terminal programs (including remote ones) to copy text locally.
     #[serde(skip_serializing_if = "is_true")]
     pub clipboard_write: bool,
+    /// An ungrouped space joins the one SpaceGroup that spaces of its name on
+    /// other machines are in. Off unless set to true.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub space_group_auto_join: bool,
     /// Copy a mouse selection to the clipboard when the button is released.
     #[serde(skip_serializing_if = "is_true")]
     pub copy_on_select: bool,
@@ -500,6 +504,7 @@ impl Default for Person {
             ui_font: None,
             telemetry: true,
             clipboard_write: true,
+            space_group_auto_join: false,
             copy_on_select: true,
             pane_scrollbars: true,
             minimum_contrast: 1.0,
@@ -553,6 +558,7 @@ pub struct Settings {
     pub terminal_opacity: f32,
     pub clipboard_write: bool,
     pub copy_on_select: bool,
+    pub space_group_auto_join: bool,
     pub minimum_contrast: f32,
     pub option_as_alt: OptionAsAlt,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -603,6 +609,7 @@ impl Default for Settings {
             terminal_padding: [10.0, 6.0],
             terminal_opacity: 1.0,
             clipboard_write: true,
+            space_group_auto_join: false,
             copy_on_select: true,
             minimum_contrast: 1.0,
             option_as_alt: OptionAsAlt::Auto,
@@ -650,6 +657,7 @@ impl Settings {
             terminal_opacity: look.terminal_opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             sounds: person.sounds.clone(),
             clipboard_write: person.clipboard_write,
+            space_group_auto_join: person.space_group_auto_join,
             copy_on_select: person.copy_on_select,
             minimum_contrast: person.minimum_contrast,
             option_as_alt: person.option_as_alt,

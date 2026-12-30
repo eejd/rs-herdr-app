@@ -2050,3 +2050,30 @@ fn list_visibility_panel_headings_and_window(cx: &mut TestAppContext) {
         assert_eq!(tree.contains("sheet-new-space"), one_block, "{tree}");
     }
 }
+
+#[gpui::test]
+fn space_group_chooser_and_grouped_agents(cx: &mut TestAppContext) {
+    cx.update(herdr_shell::init);
+    let staged = Staged::new();
+    let grouped = |values: &mut BTreeMap<String, Value>| {
+        for space in values.get_mut("spaces").unwrap().as_array_mut().unwrap() {
+            space["space_group"] = json!({"id":"sg0123456789abcdef0123456789abcdef","name":"Platform"});
+        }
+    };
+    let mut values = fixture(true, json!({"mode":"group","id":"s1","overlay":"o1"}), updates("current", "current"));
+    grouped(&mut values);
+    let tree = describe_with_values(cx, &staged, "mods/space-tools", values, None).unwrap();
+    for expected in ["Change SpaceGroup", "Platform", "remote · Remote", "Create SpaceGroup"] {
+        assert!(tree.contains(expected), "{expected}: {tree}");
+    }
+    for (entry, props) in [("mods/sheet-side", json!({"part":"agents"})), ("mods/agents", Value::Null)] {
+        let mut values = fixture(true, props, updates("current", "current"));
+        values.insert("checking".into(), json!(true));
+        grouped(&mut values);
+        values.get_mut("agents").unwrap()[1]["address"] = json!("remote/t2");
+        values.insert("shared".into(), json!({"agents.sort": "space-group"}));
+        let tree = describe_with_values(cx, &staged, entry, values, None).unwrap();
+        assert_eq!(tree.matches("\"Platform\"").count(), 1, "one header for both machines: {tree}");
+        assert!(tree.contains("This computer") && tree.contains("remote"), "{tree}");
+    }
+}

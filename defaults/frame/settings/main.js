@@ -669,7 +669,11 @@ export default class Settings extends View {
         this.row(t, "Dark", null, this.themePicker(t, false)),
         this.row(t, "Light", null, this.themePicker(t, true)),
       ], "For the layout you're in: each layout keeps its own light and dark theme."))
-      .child(this.group(t, "Size and fonts", typography));
+      .child(this.group(t, "Size and fonts", typography))
+      .child(this.group(t, "SpaceGroups", [
+        this.row(t, "Auto-join SpaceGroups by space name", "An ungrouped, named space joins the one group that spaces of that name on your other machines are in. It never makes a group.",
+          this.toggle(t, "st-space-group-auto-join", p.space_group_auto_join === true, (_e, cx) => this.change((q) => (q.space_group_auto_join = p.space_group_auto_join !== true), cx))),
+      ], "Every layout. Waits until all your machines' layouts are read."));
   }
 
   keyboard(t) {

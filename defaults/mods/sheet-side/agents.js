@@ -6,7 +6,9 @@ import { visibility, hiddenTerminals, visibleTerminals, filteredRow } from "./vi
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
 const sections = { blocked: "Needs you", done: "Done", working: "Working", idle: "Idle" };
-export const groupedBySpace = () => shared("agents.sort") === "grouped";
+const SORTS = { priority: ["clock", "Priority"], grouped: ["layers", "Grouped by space"], "space-group": ["layers", "Grouped by SpaceGroup"] };
+export const agentSort = () => Object.hasOwn(SORTS, shared("agents.sort")) ? shared("agents.sort") : "priority";
+export const sortLook = () => SORTS[agentSort()];
 
 // Keep the same title rules as the shipped Agents list.
 const clean = s => (s ?? "").replace(/^(?:\[ [!.] \] |[✋⏳]\uFE0F?(?=\s)|(?!(?:\p{Emoji}\uFE0F|[#*]\u20E3))[^\p{L}\p{N}\p{Ps}\p{Pi}\p{Emoji_Presentation}])+/u, "").trim();
@@ -185,16 +187,17 @@ export class AgentList {
     if (this.persist) localStorage.setItem("agents.changed", JSON.stringify(this.changed));
   }
 
-  row(t, a, { label, detail }, members, now, byPriority, folded, forced) {
+  row(t, a, { label, detail }, members, now, byPriority, folded, forced, byGroup) {
     const toggle = (_e, cx) => {
       cx.stop_propagation();
       saveHelperChoices({ ...helperChoices(), [a.address]: !folded });
       cx.notify();
     };
     const duration = age(now - this.changed[a.address].at);
-    const machine = a.address.includes("/") ? a.address.split("/")[0] : null;
+    // A SpaceGroup's rows are from several machines and spaces: each says which.
+    const machine = a.address.includes("/") ? a.address.split("/")[0] : byGroup ? "This computer" : null;
     const pic = appIcon(a.program, 15, t);
-    const full = byPriority || a.pinned;
+    const full = byPriority || byGroup || a.pinned;
     const title = full ? a.space_name || label : detail ?? (/^\d+$/.test(label) ? a.program?.name || label : label);
     const helperStatus = members.reduce((top, kid) => urgency(kid.status) > urgency(top) ? kid.status : top, null);
     return h_flex().id(`agent-${a.address}`).h(30).px(8).gap(7).rounded(7).flex_none().items_center()
@@ -261,7 +264,14 @@ export class AgentList {
     const listed = new Map(list.map(a => [a.address, a.status]));
     const now = Date.now();
     this.track(list, now);
-    const byPriority = !groupedBySpace();
+    const byPriority = agentSort() === "priority";
+    // Spaces in one SpaceGroup make one group, however far apart they are.
+    const byGroup = agentSort() === "space-group";
+    const spaceById = new Map(byGroup ? spaces().map(s => [s.id, s]) : []);
+    const groupKey = a => {
+      const group = spaceById.get(a.space)?.space_group;
+      return group ? `group:${group.id}` : `space:${a.space}`;
+    };
     const arrange = (listedAgents, live) => {
       const families = new Map();
       for (const k of live) {
@@ -269,12 +279,14 @@ export class AgentList {
         if (!families.has(k.parent)) families.set(k.parent, []);
         families.get(k.parent).push(k);
       }
-      const tree = (parent, lead = []) => {
-        const members = families.get(parent) ?? [];
+      // A helper placed in another group has its own row there.
+      const placed = new Map(byGroup ? listedAgents.map(a => [a.address, groupKey(a)]) : []);
+      const tree = (parent, lead = [], home = placed.get(parent)) => {
+        const members = (families.get(parent) ?? []).filter(k => !placed.has(k.address) || placed.get(k.address) === home);
         return members.flatMap((k, i) => {
           const last = i === members.length - 1;
           const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
-          return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
+          return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"], home)];
         });
       };
       const helpers = new Map(listedAgents.map(a => [a.address, tree(a.address)]));
@@ -286,7 +298,16 @@ export class AgentList {
         || this.changed[b.agent.address].at - this.changed[a.agent.address].at
         || b.agent.seq - a.agent.seq);
       const pinned = top.filter(item => item.agent.pinned);
-      const rest = top.filter(item => !item.agent.pinned);
+      let rest = top.filter(item => !item.agent.pinned);
+      if (byGroup) {
+        const grouped = new Map();
+        for (const item of rest) {
+          const key = groupKey(item.agent);
+          if (!grouped.has(key)) grouped.set(key, []);
+          grouped.get(key).push(item);
+        }
+        rest = [...grouped.values()].flat();
+      }
       return { helpers, pinned, rest, ordered: [...pinned, ...rest] };
     };
     let view = arrange(list, all);
@@ -314,9 +335,9 @@ export class AgentList {
     for (const item of rest) {
       const { agent, state } = item;
       const section = state ?? "idle";
-      const id = byPriority ? `status-${section}` : `space-${agent.space}`;
+      const id = byPriority ? `status-${section}` : byGroup ? groupKey(agent) : `space-${agent.space}`;
       if (groups.at(-1)?.id === id) groups.at(-1).members.push(item);
-      else groups.push({ id, label: byPriority ? sections[section] : agent.space_name, members: [item], state: byPriority ? section : null });
+      else groups.push({ id, label: byPriority ? sections[section] : (byGroup && spaceById.get(agent.space)?.space_group?.name) || agent.space_name, members: [item], state: byPriority ? section : null });
     }
     return groups.flatMap(({ id, label, members, state }) => {
       const idle = state === "idle";
@@ -343,7 +364,7 @@ export class AgentList {
         const forced = kids.some(k => k.status === "blocked");
         // Until the person chooses, the layout's option decides; a helper that needs you always shows.
         const folded = (choices[a.address] ?? layoutOptions().helpers === "folded") && !forced;
-        return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced),
+        return [this.row(t, a, titles.get(a.address), kids, now, byPriority, folded, forced, byGroup),
           ...(folded ? [] : kids.map(k => this.subRow(t, a.address, k, shown, listed, byPriority)))];
       }) : [])];
     });

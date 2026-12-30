@@ -11,11 +11,14 @@ export function visibility() {
   const list = key => Array.isArray(saved?.[key]) ? saved[key] : [];
   const machines = new Set(list("machines").filter(m => m === null || typeof m === "string"));
   const names = new Set(list("names").filter(n => typeof n === "string"));
-  return { machines, names, any: machines.size + names.size > 0 };
+  const groups = new Set(list("groups").filter(g => typeof g === "string"));
+  return { machines, names, groups, any: machines.size + names.size + groups.size > 0 };
 }
 
 export const visibleMachine = (machine, filters) => !filters.machines.has(machine ?? null);
-export const visibleSpace = (space, filters) => visibleMachine(space.machine, filters) && !filters.names.has(space.name);
+// By name or SpaceGroup, whichever machine the space is on.
+const hiddenSpace = (space, filters) => filters.names.has(space.name) || filters.groups.has(space.space_group?.id);
+export const visibleSpace = (space, filters) => visibleMachine(space.machine, filters) && !hiddenSpace(space, filters);
 export const machineOf = address => address.includes("/") ? address.slice(0, address.indexOf("/")) : null;
 
 export function hideRule(key, value) {
@@ -45,8 +48,8 @@ export function hiddenTerminals(filters, terminals, spaces, panes) {
   return (address, space) => {
     if (!visibleMachine(machineOf(address), filters)) return true;
     const found = byId.get(space) ?? spaceOf(address);
-    // The machine rule is the terminal's own (above); the space decides the name.
-    return Boolean(found) && filters.names.has(found.name);
+    // The machine rule is the terminal's own (above); the space decides name and group.
+    return Boolean(found) && hiddenSpace(found, filters);
   };
 }
 

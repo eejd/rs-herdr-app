@@ -119,6 +119,21 @@ export class SidebarMenu {
     } }];
   }
 
+  groupItems(id) {
+    const group = spaces().find(s => s.id === id)?.space_group;
+    const item = (label, icon, action) => ({ label, icon, action: () => {
+      closeOverlay(props().overlay);
+      action();
+    } });
+    const choose = () => openOverlay({ mod: "space-tools", kind: "dialog", width: 440, props: { mode: "group", id } });
+    if (!group) return [item("Add to SpaceGroup…", "layers", choose)];
+    return [
+      item("Change SpaceGroup…", "layers", choose),
+      item("Remove from SpaceGroup (no auto-join)", "x", () => run("space.group_leave", { id })),
+      item("Hide this SpaceGroup", "eye-off", () => hideRule("groups", group.id)),
+    ];
+  }
+
   spaceItems() {
     const { space: id } = this.options;
     const command = (label, icon, name) => ({ label, icon, hint: formatShortcut(keys().find(b => b.section === "global"
@@ -137,6 +152,7 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      ...this.groupItems(id),
       { label: "Hide spaces with this name", icon: "eye-off", action: () => {
         const name = spaces().find(s => s.id === id)?.name;
         closeOverlay(props().overlay);

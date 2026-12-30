@@ -153,6 +153,41 @@ older than 0.1.13, Herdr also ends hidden children when closing. `terminal.kill`
 always follows the sub-agent tree. Both walks stop at children with a pane or a
 `herdr.space` label. Core still applies parent-lifetime rules to every exit.
 
+## Work across a SpaceGroup
+
+A SpaceGroup links spaces on different machines. Each member keeps its own id,
+folder and terminals; `herdr-app ls` shows `space_group {id, name}`,
+`core_space_id` and each machine's `layout` state. Manage membership with
+`herdr-app do space.group_create|space.group_join|space.group_leave` and the
+member's exact space id.
+
+For a tab you can see, pick a member on a ready machine and run:
+
+```sh
+herdr-app do tab.new '{"space":"<member space id>","argv":["<program>"],"task":"…","focus":false}'
+```
+
+Without the app, read the calling core's machines with `hc machine ls --json`,
+then each core's document (leave out `on` for this computer):
+
+```sh
+printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"doc.get","params":{"name":"herdr-app","on":"<machine>"}}' | hc connect
+```
+
+Match `.result.value.spaces[].space_group.id`, then use that member's stored id
+and folder on its machine:
+
+```sh
+hc run --bg --on <machine> --cwd <member folder> -- <program> …
+```
+
+Leave out `--on` for this computer and `--cwd` if the folder is empty. To show
+the worker in that space, add `--label herdr.space=<stored space id>` before
+`--`, never a group id or an id with a `machine/` prefix; omit it for background
+helpers. `hc` does not check the label, so read the document again just before.
+An error, a missing document or two matching members is no reason to pick
+another machine: ask.
+
 ## Customize layouts, keys, or mods
 
 First read `~/.config/herdr-app/AGENTS.md` (or `$HERDR_APP_HOME/AGENTS.md` if

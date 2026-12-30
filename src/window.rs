@@ -536,6 +536,11 @@ pub struct AppWindow {
     pending_terminals: std::collections::BTreeMap<String, PendingTerminalChange>,
     /// Each machine owns a document; the empty key is this core.
     documents: std::collections::BTreeMap<String, crate::mirror_sync::Slot>,
+    /// Whether this core connection has listed its machines, so auto-join can
+    /// tell a unique name from one not all of whose machines it has read.
+    machines_listed: bool,
+    /// Something auto-join reads changed since it last looked.
+    group_auto_join_dirty: bool,
     initial_view: Option<crate::mirror::View>,
     pointer: Point<Pixels>,
     /// Where a press on a `window_drag` node started, until it moves the window.
@@ -650,6 +655,8 @@ impl AppWindow {
             checking_closed: false,
             checking_adoptions: HashSet::new(),
             documents_watching: false,
+            machines_listed: false,
+            group_auto_join_dirty: false,
             draining: false,
             changing_terminals: HashSet::new(),
             closing_terminals: HashMap::new(),
@@ -993,6 +1000,7 @@ impl AppWindow {
         tracing::info!("reconnected to the core");
         self.core_generation += 1;
         self.documents_watching = false;
+        self.machines_listed = false;
         for (machine, slot) in &mut self.documents {
             slot.available = false;
             slot.connected = machine.is_empty();
@@ -1147,7 +1155,9 @@ impl AppWindow {
     }
 
     fn reload_config(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let auto_join = self.person.space_group_auto_join;
         let (settings_changed, programs_changed) = self.read_config(cx);
+        self.group_auto_join_dirty |= self.person.space_group_auto_join && !auto_join;
         if settings_changed {
             let changed = self.refresh_option_projection();
             self.apply_look(window, cx);
@@ -2132,6 +2142,12 @@ impl AppWindow {
         mods::publish_layout_options(values) | mods::publish_unavailable_layout_options(unavailable)
     }
 
+    fn machines_json(&self) -> Value {
+        Value::Array(self.documents.iter().map(|(name, slot)| json!({
+            "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
+        })).collect())
+    }
+
     /// Tells mods what changed (they re-render only if something did).
     fn publish(&mut self, cx: &mut Context<Self>) {
         if mods::publish_layout(&self.chrome) {
@@ -2207,10 +2223,8 @@ impl AppWindow {
             Some(json!({ "space": p.id, "tab": ctx.id, "terminal": m.address_of(&pane), "shown": self.swapped.get(&pane),
                 "pane": pane, "agent": self.shown_agent(), "cwd": cwd }))
         });
-        let machines = self.documents.iter().map(|(name, slot)| json!({
-            "name": (!name.is_empty()).then_some(name), "layout": slot.layout(),
-        })).collect();
-        let mut changed = mods::publish_machines(Value::Array(machines));
+        let machines = self.machines_json();
+        let mut changed = mods::publish_machines(machines);
         changed |= mods::publish_spaces(Value::Array(spaces));
         changed |= mods::publish_agents(Value::Array(agents));
         changed |= mods::publish_panes(Value::Array(panes));
@@ -2278,6 +2292,7 @@ impl AppWindow {
 
     fn flush_documents(&mut self, refresh: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.draining || !self.documents_watching { return; }
+        self.auto_join_spaces(cx);
         let generation = self.core_generation;
         for (machine, slot) in &mut self.documents {
             slot.dirty |= refresh;
@@ -2305,6 +2320,23 @@ impl AppWindow {
                         && this.documents_updated(None, vec![(machine, result)], window, cx) { this.sync(window, cx); }
                 });
             }).detach();
+        }
+    }
+
+    /// Runs once every machine's layout is read, after something it reads changed.
+    fn auto_join_spaces(&mut self, cx: &mut Context<Self>) {
+        if !self.group_auto_join_dirty || !self.person.space_group_auto_join || !self.machines_listed || self.drag.is_some()
+            || !self.documents.values().all(|s| s.available && s.document.is_some())
+        {
+            return;
+        }
+        self.group_auto_join_dirty = false;
+        let saved: Vec<_> = self.documents.iter()
+            .filter_map(|(m, s)| Some(((!m.is_empty()).then_some(m.as_str()), s.document.as_ref()?)))
+            .collect();
+        if crate::mirror::auto_join(&mut self.model, &saved) {
+            self.publish(cx);
+            cx.notify();
         }
     }
 
@@ -2398,6 +2430,7 @@ impl AppWindow {
                     continue;
                 }
             };
+            self.group_auto_join_dirty |= slot.version != version || slot.document.as_ref() != Some(&document);
             slot.version = version;
             slot.available = slot.connected;
             slot.blocked = false;
@@ -2414,6 +2447,8 @@ impl AppWindow {
             }
         }
         if let Some(machines) = machines {
+            self.group_auto_join_dirty |= !self.machines_listed;
+            self.machines_listed = true;
             // Temporary machines are agents' short-lived sandboxes: the app leaves them out.
             let kept = || machines["machines"].as_array().into_iter().flatten().filter(|m| m["temporary"] != true);
             let states = kept().filter_map(|m| Some((m["name"].as_str()?, m["state"].as_str()?))).collect::<HashMap<_, _>>();
@@ -2441,7 +2476,9 @@ impl AppWindow {
             self.model.spaces.retain(|s| s.machine.as_deref().is_none_or(|m| states.contains_key(m)));
             changed |= before != self.model.spaces.len();
         }
-        if !listing || changed || shown(&self.documents) != was {
+        let moved = shown(&self.documents) != was;
+        self.group_auto_join_dirty |= moved;
+        if !listing || changed || moved {
             self.publish(cx);
             cx.notify();
         }
@@ -3337,7 +3374,14 @@ impl AppWindow {
             if !args.is_object() { args = json!({}); }
             args["machine"] = json!(machine);
         }
-        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
+        // These act on the named space only, never on the shown one.
+        if matches!(name, "space.group_create" | "space.group_join" | "space.group_leave")
+            && let Some(id) = Self::arg(&args, "id")
+            && self.model.space(id).is_none()
+        {
+            return json!({ "error": format!("no space {id:?}") });
+        }
+        if matches!(name, "space.new" | "space.close" | "space.rename" | "space.move" | "space.group_create" | "space.group_join" | "space.group_leave" | "tab.new" | "tab.close" | "tab.rename" | "tab.move" | "pane.split" | "pane.close" | "pane.swap" | "pane.rename" | "pane.resize" | "terminal.keep" | "terminal.park") {
             let node = ["id", "space", "pane"].into_iter().find_map(|k| Self::arg(&args, k));
             let target = node.and_then(|id| self.model.space(id).or_else(|| self.model.space_of(id))).or_else(|| self.model.active_space());
             let machine = if name == "space.new" { Self::arg(&args, "machine") }
@@ -3357,6 +3401,43 @@ impl AppWindow {
 
     /// Asks the person for a new name (space.rename, tab.rename, pane.rename), then runs it with it.
     /// The prompt starts with the name someone gave, empty for an automatic one.
+    /// A group that can be joined now: one with a member on a ready machine.
+    fn joinable_space_group(&self, id: &str) -> Result<(String, String), String> {
+        let name = self.model.space_group_label(id).ok_or_else(|| format!("no SpaceGroup {id:?}"))?;
+        let ready = self.model.spaces.iter().any(|s| {
+            s.space_group().is_some_and(|g| g.id == id) && self.require_document(s.machine.as_deref()).is_ok()
+        });
+        if !ready {
+            return Err(format!("SpaceGroup {name:?} has no member on a machine that is ready"));
+        }
+        Ok((id.to_owned(), name.to_owned()))
+    }
+
+    fn change_space_group(&mut self, command: &str, a: &Value) -> Result<Value, String> {
+        let id = Self::owned(a, "id").ok_or_else(|| format!("{command} needs id"))?;
+        let group = match command {
+            "space.group_create" => {
+                let name = Self::arg(a, "name").and_then(model::space_group_name)
+                    .ok_or("a SpaceGroup name is 1 to 120 characters, without control characters")?;
+                Some((self.model.fresh_id("sg"), name.to_owned()))
+            }
+            "space.group_join" => Some(self.joinable_space_group(Self::arg(a, "group").ok_or("space.group_join needs group")?)?),
+            _ => None,
+        };
+        let space = self.model.space_mut(&id).ok_or_else(|| format!("no space {id:?}"))?;
+        match &group {
+            Some((group, name)) => {
+                if space.space_group().is_none_or(|g| g.id != group) {
+                    space.join_space_group(model::SpaceGroup { id: group, name });
+                }
+            }
+            None => space.leave_space_group(),
+        }
+        let record = self.model.space(&id).and_then(model::Space::space_group)
+            .map(|g| json!({ "id": g.id, "name": self.model.space_group_label(g.id) }));
+        Ok(json!({ "space": id, "space_group": record }))
+    }
+
     fn ask_name(&mut self, name: &str, mut args: Value, window: &mut Window, cx: &mut Context<Self>) {
         if !args.is_object() {
             args = json!({});
@@ -3398,7 +3479,17 @@ impl AppWindow {
             "space.new" => {
                 let Some(focus) = Self::focus(a) else { return self.fail("space.new focus is true or false") };
                 let name = Self::arg(a, "name").unwrap_or_default();
+                // Looked up before a terminal starts: a wrong group starts nothing.
+                let group = match Self::arg(a, "group").map(|g| self.joinable_space_group(g)).transpose() {
+                    Ok(group) => group,
+                    Err(e) => return self.fail(e),
+                };
                 let r = self.new_space(name, Self::owned(a, "folder"), Self::arg(a, "tab"), Self::argv(a), Self::arg(a, "task"), Self::owned(a, "machine").filter(|m| !m.is_empty()), focus, window);
+                if let (Ok(made), Some((id, name))) = (&r, &group)
+                    && let Some(space) = made["space"].as_str().and_then(|s| self.model.space_mut(s))
+                {
+                    space.join_space_group(model::SpaceGroup { id, name });
+                }
                 self.answer(r);
             }
             "space.close" => {
@@ -3421,6 +3512,10 @@ impl AppWindow {
                 let Some(name) = Self::arg(a, "name") else { return self.fail("space.rename needs name (empty: automatic)") };
                 let Some(p) = self.model.space_mut(&id) else { return self.fail(format!("no space {id:?}")) };
                 p.name = name.trim().to_owned();
+            }
+            "space.group_create" | "space.group_join" | "space.group_leave" => {
+                let r = self.change_space_group(name, a);
+                self.answer(r);
             }
             "space.move" => {
                 let (Some(id), Some(i)) = (Self::arg(a, "id"), a.get("index").and_then(Value::as_u64)) else { return self.fail("space.move needs id and index") };
@@ -4546,10 +4641,15 @@ impl AppWindow {
                         json!({ "id": c.id, "name": Model::tab_name(p, c), "active": Some(&c.id) == active.as_ref(), "settled": c.settled.is_some(), "terminals": terms })
                     })
                     .collect();
-                json!({ "id": p.id, "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine, "active": m.active.as_deref() == Some(&p.id), "tabs": tabs })
+                json!({
+                    "id": p.id, "core_space_id": crate::mirror::local(&p.id, p.machine.as_deref()),
+                    "name": m.space_name(p, &home()), "folder": p.folder, "machine": p.machine,
+                    "space_group": p.space_group().map(|g| json!({ "id": g.id, "name": m.space_group_label(g.id) })),
+                    "active": m.active.as_deref() == Some(&p.id), "tabs": tabs,
+                })
             })
             .collect();
-        json!({ "spaces": spaces, "recent": m.recent })
+        json!({ "spaces": spaces, "recent": m.recent, "machines": self.machines_json() })
     }
 
     // ---- mods on disk ----------------------------------------------------
