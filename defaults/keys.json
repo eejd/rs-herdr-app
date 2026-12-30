@@ -60,6 +60,10 @@
     "f2": "tab.rename",
     "shift-f2": "space.rename"
   },
+  "layout:main": {
+    "ctrl-shift-a": "layout.toggle:agents",
+    "ctrl-shift-s": "layout.toggle:spaces"
+  },
   "terminal": {
     "ctrl-backspace": "send:\u0017",
     "ctrl-left": "send:\u001bb",

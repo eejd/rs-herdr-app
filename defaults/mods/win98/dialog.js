@@ -14,9 +14,8 @@
 
 import { div, svg, image } from "gpui-kit";
 import { h_flex, v_flex } from "gpui-base";
-import {
-  props, closeOverlay, run, shared, setShared, terminals, spaces, agents, updates, hc, layout, openOverlay, home, settings,
-} from "herdr";
+import { props, closeOverlay, run, shared, setShared, terminals, spaces, agents, updates, hc, layout, openOverlay, home, settings, panes } from "herdr";
+import { visibility, visibleSpace, visibleMachine, hiddenTerminals } from "./visibility.js";
 import {
   C, ASSETS, FONT, DOS, unit, root, win, bevel, button, field, well, label, plain, icon, programIcon, sfx, perform, etch,
   scale, gradient, openDialog, dosPath, setApp,
@@ -245,8 +244,11 @@ export default class Dialog {
   }
 
   tasks() {
-    return terminals()
-      .filter((t) => t.state !== "finished")
+    const all = terminals();
+    const filters = visibility();
+    const hidden = filters.any ? hiddenTerminals(filters, all, spaces(), panes()) : () => false;
+    return all
+      .filter((t) => t.state !== "finished" && !hidden(t.address))
       .map((t) => ({ address: t.address, name: t.program?.name ?? t.name ?? t.address, program: t.program, status: t.status }));
   }
 
@@ -494,6 +496,7 @@ export default class Dialog {
 
   renderTaskman(u) {
     const tasks = this.tasks();
+    const filtered = !tasks.length && terminals().some((t) => t.state !== "finished");
     if (this.sel >= tasks.length) this.sel = Math.max(0, tasks.length - 1);
     const list = v_flex()
       .id("tasks")
@@ -520,7 +523,9 @@ export default class Dialog {
             .child(div().flex_1().truncate().child(`${t.name}${t.status ? ` (${t.status})` : ""}`))
             .child(div().text_color(i === this.sel ? C.selectText : C.gray).child(t.address)),
         ),
-      );
+      )
+      .when(filtered, (el) => el.child(div().id("tasks-filtered").px(u(2)).text_color(C.gray).cursor_pointer()
+        .on_click(() => run("mod.open", { name: "space-tools" })).child("Nothing matches the visibility filters")));
     return v_flex()
       .p(u(10))
       .gap(u(10))
@@ -756,11 +761,14 @@ export default class Dialog {
 
   renderMyComputer(u) {
     const letters = "CDEFGHIJKLMNOPQRSTUVWXYZ";
-    const items = spaces().map((s, i) => ({
+    const filters = visibility();
+    const inventory = spaces();
+    const items = inventory.filter((s) => visibleSpace(s, filters)).map((s, i) => ({
       label: `${s.name} (${letters[i] ?? "Z"}:)`,
       icon: s.machine ? "netdrive" : "drive",
       act: { run: ["space.select", { id: s.id }] },
     }));
+    if (inventory.length && !items.length) items.push({ label: "Nothing matches the filters", icon: "folder", act: { run: ["mod.open", { name: "space-tools" }] } });
     items.push({ label: "Control Panel", icon: "control", act: { run: ["app.settings", {}] } });
     items.push({ label: "Printers", icon: "printer", act: { dialog: { kind: "message", title: "Printers", icon: "error", text: "There are no printers installed.\nPrinting a terminal is a choice, not a feature." } } });
     return this.explorer(u, items, `${items.length} object(s)`);
@@ -769,8 +777,8 @@ export default class Dialog {
   renderNetwork(u) {
     const items = [
       { label: "Entire Network", icon: "network", act: null },
-      { label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } },
-      ...this.machines.map((m) => ({
+      ...(visibleMachine(null, visibility()) ? [{ label: "This computer", icon: "computer", act: { dialog: { kind: "prompt", title: "New Space", text: "Type a name for the new space:", icon: "folder", command: { name: "space.new", args: { machine: "" } } } } }] : []),
+      ...this.machines.filter((m) => visibleMachine(m.name, visibility())).map((m) => ({
         label: m.name,
         icon: "computer",
         act: { dialog: { kind: "prompt", title: `New Space on ${m.name}`, text: `Type a name for the new space on ${m.name}:`, icon: "netdrive", command: { name: "space.new", args: { machine: m.name } } } },

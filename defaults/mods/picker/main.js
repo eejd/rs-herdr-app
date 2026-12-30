@@ -6,7 +6,8 @@
 
 import { View, div, svg } from "gpui-kit";
 import { v_flex, h_flex, InputState, Input } from "gpui-base";
-import { agents, spaces, terminals, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { agents, spaces, terminals, panes, run, hc, theme, settings, props, closeOverlay, openOverlay, shared, setShared } from "herdr";
+import { visibility, visibleMachine, visibleSpace, hiddenTerminals } from "./visibility.js";
 
 const MARK = { ansi6: "#22a99a", ansi3: "#e3814f", ansi4: "#5b8def", ansi5: "#8b7cf6", ansi2: "#3fae6a", ansi1: "#d9649a" };
 
@@ -75,14 +76,21 @@ export default class Picker extends View {
   rows() {
     const f = this.filter.toLowerCase();
     const all = agents();
-    const live = terminals().filter((x) => x.state === "live");
+    let live = terminals().filter((x) => x.state === "live");
+    const filters = visibility();
+    const inventory = spaces();
+    if (filters.any) {
+      const hidden = hiddenTerminals(filters, live, inventory, panes());
+      live = live.filter((x) => !hidden(x.address));
+    }
     const teamOf = (addrs) => {
       let n = 0;
       const walk = (a) => live.filter((x) => x.parent === a).forEach((k) => (n++, walk(k.address)));
       addrs.forEach(walk);
       return n;
     };
-    const groups = spaces().map((w) => {
+    const shown = inventory.filter((w) => visibleSpace(w, filters));
+    const groups = shown.map((w) => {
       const ctxs = w.tabs
         .map((ctx) => {
           const mine = all.filter((a) => a.tab === ctx.id);
@@ -104,9 +112,9 @@ export default class Picker extends View {
       out.push({ kind: "earlier", count: quiet.length });
       if (this.showEarlier || f) quiet.forEach(add);
     }
+    if (inventory.length && !shown.length) out.push({ kind: "filtered" });
     out.push({ kind: "new" });
-    out.push({ kind: "space", machine: null });
-    for (const m of this.machines) out.push({ kind: "space", machine: m });
+    for (const machine of [null, ...this.machines]) if (visibleMachine(machine, filters)) out.push({ kind: "space", machine });
     return out;
   }
 
@@ -123,6 +131,7 @@ export default class Picker extends View {
     if (r.kind === "ctx") run("tab.select", { id: r.ctx.id });
     else if (r.kind === "new") run("tab.new");
     else if (r.kind === "space") run("space.new", { machine: r.machine ?? "" });
+    else if (r.kind === "filtered") run("mod.open", { name: "space-tools" });
   }
 
   glyph(t, st) {
@@ -192,6 +201,12 @@ export default class Picker extends View {
           .child(`earlier: ${r.count} quiet space${r.count > 1 ? "s" : ""} ${this.showEarlier ? "▴" : "▾"}`);
       }
       const on = r === sel;
+      if (r.kind === "filtered") {
+        return h_flex().id("pk-filtered").mx(4).px(10).h(32).items_center().rounded(7).gap(8).text_color(t.dim).cursor_pointer()
+          .when(on, (el) => el.bg(t.hover)).hover((s) => s.bg(t.hover)).on_click(() => this.go(r))
+          .child(svg("mods/workspace-chrome/eye-off.svg").size(13).flex_none())
+          .child("Nothing matches the visibility filters");
+      }
       if (r.kind === "new" || r.kind === "space") {
         const label = r.kind === "new" ? "new tab" : r.machine ? `new space on ${r.machine}` : "new space";
         return h_flex()

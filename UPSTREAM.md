@@ -10,3 +10,4 @@
 | `feat/macports-core-discovery` | Find a MacPorts-installed herdr-core. MacPorts-only. | n/a |
 | `topic/replace-missing-space-folder` | Replace a missing space folder. | not submitted |
 | `topic/zig-017` | Build with Zig 0.17, Ghostty at its Zig 0.17 merge. Drop when a release supports Zig 0.17. | not submitted |
+| `topic/space-groups` | Fold, hide and filter (machine, space name) the sidebar's Spaces and Agents lists. SpaceGroup identity waits on upstream's go-ahead. | not submitted; soaking here first |

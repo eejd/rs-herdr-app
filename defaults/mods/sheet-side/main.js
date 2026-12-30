@@ -1,10 +1,11 @@
 import { View, div, image } from "gpui-kit";
-import { h_flex, v_flex, ScrollHandle } from "gpui-base";
-import { agents, checking, keys, layout, openOverlay, props, run, spaces, theme, updates, window } from "herdr";
+import { Button, h_flex, v_flex, ScrollHandle } from "gpui-base";
+import { agents, checking, keys, layout, openOverlay, panes, props, run, spaces, terminals, theme, updates, window } from "herdr";
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar } from "./sidebar.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold, unfoldIfDragged } from "./sidebar.js";
+import { visibility, hiddenTerminals } from "./visibility.js";
 
 export default class SheetSide extends View {
   init(_props, cx) {
@@ -56,7 +57,12 @@ export default class SheetSide extends View {
   // "Agents 12": the window has no status row to count them. Grouped by space, no
   // "Needs you" group says how many need you, so the heading does.
   agentsTitle(t) {
-    const list = agents();
+    let list = agents();
+    const filters = visibility();
+    if (filters.any) {
+      const hidden = hiddenTerminals(filters, terminals(), spaces(), panes());
+      list = list.filter(a => !hidden(a.address, a.space));
+    }
     const needs = groupedBySpace() ? list.filter(a => a.status === "blocked").length : 0;
     return h_flex().gap(6).items_center().child("Agents")
       .when(list.length > 0, el => el.child(div().text_color(t.dim).opacity(0.8).child(String(list.length))))
@@ -76,9 +82,15 @@ export default class SheetSide extends View {
     const { app, mode } = updates();
     const settings = this.button(t, "sheet-settings", "settings", "Settings", () => run("app.settings"))
       .relative().when(Boolean(app.ready || (app.available && !(mode === "auto" && app.downloading))), el => el.child(div().absolute().top(3).right(3).size(5).rounded_full().bg(t.accent)));
-    if (narrow) return h_flex().size_full().items_center().justify_center()
-      .child(this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines).w(22))
-      .child(settings.w(22));
+    const visibilityButton = this.button(t, "sheet-visibility", "eye", "Sidebar visibility", () => run("mod.open", { name: "space-tools" }));
+    if (narrow) {
+      // With the Agents list folded away its expand control is gone: the footer keeps one.
+      const first = panelGone(layout(), "agents")
+        ? this.button(t, "sheet-foot-expand", "chevron-right", "Expand sidebar", toggleSidebar)
+        : this.button(t, "sheet-machines", machine ? "server" : "monitor", label, openMachines);
+      return h_flex().size_full().items_center().justify_center()
+        .child(first.w(14)).child(visibilityButton.w(14)).child(settings.w(14));
+    }
 
     // A hairline like the one over Agents: a long list ends here instead of running into the footer.
     return h_flex().size_full().px(8).items_center().justify_between().border_t(1).border_color(t.border)
@@ -86,7 +98,40 @@ export default class SheetSide extends View {
         .text_size(12.5).text_color(t.muted).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().on_click(openMachines)
         .child(icon(machine ? "server" : "monitor", 15))
         .child(div().min_w(0).truncate().child(label)).child(icon("chevron-down", 13)))
-      .child(settings);
+      .child(h_flex().flex_none().items_center().child(visibilityButton).child(settings));
+  }
+
+  // Folding has no shortcut, so the heading's controls take keyboard focus.
+  headButton(t, id, glyph, label, action) {
+    return Button.new(id).size(26).flex_none().flex().items_center().justify_center().rounded(7)
+      .text_color(t.dim).hover(s => s.bg(t.hover).text_color(t.foreground)).cursor_pointer().tooltip(label)
+      .on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_click(action).child(icon(glyph, 15));
+  }
+
+  newSpaceButton(t) {
+    return this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"));
+  }
+
+  sortButton(t) {
+    const grouped = groupedBySpace();
+    return this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
+      `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
+      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+  }
+
+  // A list's heading in its own block, so it stays while the list is folded to it.
+  panelHead(t, panel, narrow) {
+    const title = panel === "spaces" ? "Spaces" : "Agents";
+    const folded = Boolean(findNode(layout(), `${panel}-rows`)?.hidden);
+    const fold = this.headButton(t, `sheet-${panel}-fold`, folded ? "chevron-right" : "chevron-down",
+      `${folded ? "Unfold" : "Fold"} ${title}`, () => toggleFold(panel));
+    const hide = this.headButton(t, `sheet-${panel}-hide`, "eye-off", `Hide ${title}`, () => run("layout.hide", { id: panel }));
+    if (narrow) return h_flex().size_full().items_center().justify_center().child(fold.w(22)).child(hide.w(22));
+    return h_flex().size_full().px(8).items_center().gap(2).text_size(11.5).font_medium().text_color(t.dim)
+      .child(fold)
+      .child(div().flex_1().min_w(0).truncate().child(panel === "spaces" ? title : this.agentsTitle(t)))
+      .child(panel === "spaces" ? this.newSpaceButton(t) : this.sortButton(t))
+      .child(hide);
   }
 
   revealSpace() {
@@ -101,6 +146,7 @@ export default class SheetSide extends View {
 
   spaceList(t, narrow, mac, width) {
     const searchRow = mac && !narrow && !window()?.fullscreen;
+    const split = Boolean(splitPanel(layout(), "spaces"));
     const allSpaces = spaces();
     const spaceRows = this.spaces.rows(t, narrow, allSpaces);
     const active = allSpaces.find(s => s.active)?.id;
@@ -115,9 +161,11 @@ export default class SheetSide extends View {
         if (e.pressed_button !== "left") this.cancelSpaceDrag(cx);
       })
       .when(searchRow, el => el.child(h_flex().flex_none().px(8).child(this.search(t, mac, width))))
-      .child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
+      .when(!split, el => el.child(this.heading(t, narrow ? "" : "Spaces").mt(1).mx(narrow ? 0 : 8)
         .when(narrow, el => el.justify_center().px(0))
-        .child(this.button(t, "sheet-new-space", "plus", "New space", () => run("space.new"))))
+        .child(this.newSpaceButton(t))))
+      // The rail's heading has no room for it.
+      .when(split && narrow, el => el.child(h_flex().h(28).flex_none().items_center().justify_center().child(this.newSpaceButton(t))))
       .child(v_flex().id("sheet-spaces").flex_1().min_h(0).px(narrow ? 0 : 8)
         .overflow_y_scrollbar().mode("hover").track_scroll(this.scroll)
         .on_size_change((_size, cx) => {
@@ -130,12 +178,10 @@ export default class SheetSide extends View {
   }
 
   agentList(t, narrow) {
-    const grouped = groupedBySpace();
-    const sort = this.button(t, "sheet-agent-sort", grouped ? "layers" : "clock",
-      `Sort agents: ${grouped ? "Grouped by space" : "Priority"}`,
-      () => openOverlay({ mod: "agents", kind: "popup", width: 200, height: 140, props: { sortMenu: true } }));
+    const split = Boolean(splitPanel(layout(), "agents"));
     return v_flex().size_full().min_h(0).text_size(13)
-      .when(!narrow, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(sort)))
+      .when(!narrow && !split, el => el.child(this.heading(t, this.agentsTitle(t)).mx(8).mt(6).child(this.sortButton(t))))
+      .when(narrow && split, el => el.child(h_flex().h(28).flex_none().items_center().justify_center().child(this.sortButton(t))))
       .when(!narrow && agents().length === 0, el => el.child(div().px(16).text_size(12).line_height("18px").text_color(t.dim)
         .tooltip("Older versions and agents inside tmux may not report it.")
         .child("Agents show up here once they report their status.")))
@@ -154,9 +200,12 @@ export default class SheetSide extends View {
     const width = node?.size?.px ?? DEFAULT_SIDEBAR_WIDTH;
     const narrow = !expanded(width);
     if (this.part === "top") rememberWidth(root, node);
+    if (this.part === "spaces-head" || this.part === "agents-head") unfoldIfDragged(root, this.part.slice(0, -"-head".length));
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);
+      case "spaces-head": return this.panelHead(t, "spaces", narrow);
+      case "agents-head": return this.panelHead(t, "agents", narrow);
       case "agents": return this.agents ? this.agentList(t, narrow) : div().size_full();
       default: return this.spaces ? this.spaceList(t, narrow, window()?.platform === "macos", width) : div().size_full();
     }

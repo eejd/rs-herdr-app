@@ -1,0 +1,1 @@
+{ "place": "none", "title": "Sidebar visibility", "overlay": { "kind": "dialog", "width": 420 }, "palette": [{ "title": "Sidebar visibility…", "command": "mod.open", "args": { "name": "space-tools" }, "group": "Layout", "words": "filter show hide machines spaces agents panel" }] }

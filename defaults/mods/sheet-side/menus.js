@@ -2,6 +2,7 @@ import { div, svg } from "gpui-kit";
 import { h_flex, v_flex, ScrollHandle } from "gpui-base";
 import { closeOverlay, exec, keys, machines, openOverlay, panes, props, run, setShared, shared, spaces, window } from "herdr";
 import { coreMachines, DEFAULT_COLOR, PALETTE, markFill, place } from "./spaces.js";
+import { visibility, visibleMachine, hideRule } from "./visibility.js";
 
 export function formatShortcut(keys, mac) {
   const labels = mac
@@ -61,6 +62,7 @@ export class SidebarMenu {
     this.colors = false;
     this.focus = cx.focus_handle();
     this.focus.focus();
+    if (options.menu === "machine") return;
     if (options.menu !== "space") {
       this.scroll = ScrollHandle.new();
       cx.spawn(async cx => {
@@ -94,8 +96,9 @@ export class SidebarMenu {
     for (const remote of [...names].sort()) {
       if (!next.has(remote)) next.set(remote, null);
     }
+    const filters = visibility();
     return [
-      ...[...next].map(([name, space]) => ({
+      ...[...next].filter(([name]) => visibleMachine(name, filters)).map(([name, space]) => ({
         label: name ?? "This computer", icon: name ? "server" : "monitor", checked: name === active,
         action: () => {
           close();
@@ -106,6 +109,14 @@ export class SidebarMenu {
       { label: "Add machine", icon: "plus", action: () => { close(); run("mod.open", { name: "machine-add" }); } },
       { label: "Manage machines", icon: "settings", action: () => { close(); run("app.settings", { section: "machines" }); } },
     ];
+  }
+
+  machineItems() {
+    const { machine } = this.options;
+    return [{ label: `Hide ${machine ?? "this computer"}`, icon: "eye-off", action: () => {
+      closeOverlay(props().overlay);
+      hideRule("machines", machine);
+    } }];
   }
 
   spaceItems() {
@@ -127,6 +138,11 @@ export class SidebarMenu {
       ...(this.git ? [worktree("New worktree", "new"), worktree("Open worktree", "open")] : []),
       ...(this.git === "linked" ? [worktree("Remove worktree", "remove")] : []),
       { label: "Color", icon: "circle-check", action: () => { this.colors = !this.colors; this.colorAt = -1; } },
+      { label: "Hide spaces with this name", icon: "eye-off", action: () => {
+        const name = spaces().find(s => s.id === id)?.name;
+        closeOverlay(props().overlay);
+        if (name) hideRule("names", name);
+      } },
       { ...command("Close", "x", "space.close"), separated: true },
     ];
   }
@@ -138,7 +154,8 @@ export class SidebarMenu {
   }
 
   render(t) {
-    const menu = this.options.menu === "space" ? this.spaceItems() : this.machines();
+    const menu = this.options.menu === "space" ? this.spaceItems()
+      : this.options.menu === "machine" ? this.machineItems() : this.machines();
     const selected = shared("space.colors")?.[this.options.space] ?? DEFAULT_COLOR;
     return v_flex().id("sheet-side-menu").track_focus(this.focus).w_full().min_h(0).p(5).bg(t.popover).text_size(12.8)
       .when(Boolean(this.scroll) && menu.length > 9, el => el.h(300).overflow_y_scrollbar().mode("hover").track_scroll(this.scroll))

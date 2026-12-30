@@ -1,6 +1,7 @@
 import { div, image, svg } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { agents, terminals, panes, focused, spaces, hc, run, shared, setAgentOrder, window, layoutOptions } from "herdr";
+import { visibility, hiddenTerminals, visibleTerminals, filteredRow } from "./visibility.js";
 
 const rank = { blocked: 4, done: 3, working: 2, idle: 1 };
 const urgency = status => rank[status] ?? 0;
@@ -258,41 +259,53 @@ export class AgentList {
       return { ...agent, pinned: request.pinned };
     });
     const listed = new Map(list.map(a => [a.address, a.status]));
-    const families = new Map();
-    for (const k of all) {
-      if (!k.parent || k.state !== "live") continue;
-      if (!families.has(k.parent)) families.set(k.parent, []);
-      families.get(k.parent).push(k);
-    }
-    const tree = (parent, lead = []) => {
-      const members = families.get(parent) ?? [];
-      return members.flatMap((k, i) => {
-        const last = i === members.length - 1;
-        const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
-        return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
-      });
-    };
-    const helpers = new Map(list.map(a => [a.address, tree(a.address)]));
-    const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
-    const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
-      .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
     const now = Date.now();
     this.track(list, now);
-    const top = list.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
     const byPriority = !groupedBySpace();
-    if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
-      || this.changed[b.agent.address].at - this.changed[a.agent.address].at
-      || b.agent.seq - a.agent.seq);
-    const pinned = top.filter(item => item.agent.pinned);
-    const rest = top.filter(item => !item.agent.pinned);
-
-    const ordered = [...pinned, ...rest];
-    setAgentOrder(ordered.map(({ agent }) => agent.address));
+    const arrange = (listedAgents, live) => {
+      const families = new Map();
+      for (const k of live) {
+        if (!k.parent || k.state !== "live") continue;
+        if (!families.has(k.parent)) families.set(k.parent, []);
+        families.get(k.parent).push(k);
+      }
+      const tree = (parent, lead = []) => {
+        const members = families.get(parent) ?? [];
+        return members.flatMap((k, i) => {
+          const last = i === members.length - 1;
+          const status = listed.get(k.address) ?? (k.status === "error" ? "blocked" : k.status === "done" ? "idle" : k.status);
+          return [{ terminal: k, status, lines: [...lead, last ? "└" : "├"] }, ...tree(k.address, [...lead, last ? "" : "│"])];
+        });
+      };
+      const helpers = new Map(listedAgents.map(a => [a.address, tree(a.address)]));
+      const nested = new Set([...helpers.values()].flatMap(ks => ks.map(k => k.terminal.address)));
+      const status = a => [a.status, ...helpers.get(a.address).map(k => k.status === "done" ? "idle" : k.status)]
+        .reduce((top, next) => urgency(next) > urgency(top) ? next : top, null);
+      const top = listedAgents.filter(a => rail || a.pinned || !nested.has(a.address)).map(a => ({ agent: a, state: status(a) }));
+      if (byPriority) top.sort((a, b) => urgency(b.state) - urgency(a.state)
+        || this.changed[b.agent.address].at - this.changed[a.agent.address].at
+        || b.agent.seq - a.agent.seq);
+      const pinned = top.filter(item => item.agent.pinned);
+      const rest = top.filter(item => !item.agent.pinned);
+      return { helpers, pinned, rest, ordered: [...pinned, ...rest] };
+    };
+    let view = arrange(list, all);
+    // Shortcuts step through every agent, filtered or not.
+    const order = view.ordered.map(({ agent }) => agent.address);
+    setAgentOrder(order);
+    const filters = visibility();
+    if (filters.any) {
+      const hidden = hiddenTerminals(filters, all, spaces(), panes());
+      const shownAgents = list.filter(a => !hidden(a.address, a.space));
+      view = arrange(shownAgents, visibleTerminals(all, hidden, new Set(shownAgents.map(a => a.address))));
+    }
+    const { helpers, pinned, rest, ordered } = view;
+    if (!ordered.length && list.length) return [filteredRow(t, "agents-filtered", rail)];
     // A fixed cell centered in the rail: the rail is wider where window buttons sit above it.
-    if (rail) return ordered.map(({ agent: a }, i) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
+    if (rail) return ordered.map(({ agent: a }) => h_flex().flex_none().justify_center().child(h_flex().id(`agent-${a.address}`).w(36).h(26).px(1).gap(3)
       .rounded(6).flex_none().items_center().when(a.focused, el => el.bg(t.selected)).hover(s => s.bg(t.hover))
       .tooltip(`${a.space_name} · ${a.tab_name}`).on_click(() => run("pane.focus", { pane: a.pane }))
-      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(i + 1))))
+      .child(h_flex().flex_1().min_w(0).justify_end().child(appIcon(a.program, 15, t) ?? div().text_color(a.focused ? t.foreground : t.muted).child(String(order.indexOf(a.address) + 1))))
       .child(mark(t, a.status, true))));
 
     const titles = labelsFor(ordered.map(({ agent }) => agent));
