@@ -150,6 +150,13 @@ export interface SpaceInfo {
   /** Most urgent agent status in it (blocked > done > working > idle), or null. */
   status: Status | null;
   tabs: TabInfo[];
+  /** The SpaceGroup it is in, or null. Only an equal id means the same group. */
+  space_group?: SpaceGroupInfo | null;
+}
+
+export interface SpaceGroupInfo {
+  id: string;
+  name: string;
 }
 
 /** Machines' layout documents on this connection. Null names this computer.
