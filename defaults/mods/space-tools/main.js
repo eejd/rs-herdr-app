@@ -44,7 +44,7 @@ export default class SpaceTools extends View {
   init(_props, cx) {
     this.focus = cx.focus_handle();
     this.focus.focus();
-    this.at = 0;
+    this.selected = null; // the chooser's action, by key: groups come and go from reach
     this.scroll = ScrollHandle.new();
     // { name, where } of groups seen before, to label a filter whose group is gone for now.
     try { this.labels = JSON.parse(localStorage.getItem("group.labels") ?? "{}") ?? {}; } catch { this.labels = {}; }
@@ -63,20 +63,17 @@ export default class SpaceTools extends View {
     };
     // What ↑/↓ step through: each group that can be joined, then Create.
     const actions = space ? [...groups.filter(g => g.joinable).map(g => ({ key: g.id, run: () => join(g) })), { key: "create", run: create }] : [];
-    this.at = Math.min(this.at, Math.max(0, actions.length - 1));
-    const selected = actions[this.at]?.key;
-    // Offline groups above the first one to join may fill the list.
-    if (!this.revealed && groups.length) {
-      this.revealed = true;
+    const at = Math.max(0, actions.findIndex(a => a.key === this.selected));
+    const selected = this.selected = actions[at]?.key;
+    // The selection is always in view, so Enter never joins an unseen group.
+    if (selected !== this.revealed) {
+      this.revealed = selected;
       const row = groups.findIndex(g => g.id === selected);
       if (row >= 0) this.scroll.scroll_to_item(row);
     }
     return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup", (e, cx) => {
-      if (e.key === "up" || e.key === "down") {
-        this.at = (this.at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length);
-        const row = groups.findIndex(g => g.id === actions[this.at]?.key);
-        if (row >= 0) this.scroll.scroll_to_item(row);
-      } else if (e.key === "enter") actions[this.at]?.run();
+      if (e.key === "up" || e.key === "down") this.selected = actions[(at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length)]?.key;
+      else if (e.key === "enter") actions[at]?.run();
       else return;
       cx.stop_propagation();
       cx.notify();
