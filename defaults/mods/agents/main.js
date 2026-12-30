@@ -249,8 +249,16 @@ export default class Agents extends View {
         // A helper placed in another group has its own row there.
         const placed = new Map(listedAgents.map((a) => [a.address, groupKey(a)]));
         const all = new Map(live.map((k) => [k.address, k]));
-        live = live.map((k) => placed.has(k.address) && placed.has(k.parent) && placed.get(k.parent) !== placed.get(k.address)
-          ? { ...all.get(k.address), parent: null } : k);
+        // Its tree is the nearest ancestor's that has a row: that one's group counts.
+        const above = (k) => {
+          const seen = new Set();
+          for (let p = k.parent; p && !seen.has(p); p = all.get(p)?.parent) {
+            if (placed.has(p)) return placed.get(p);
+            seen.add(p);
+          }
+        };
+        live = live.map((k) => placed.has(k.address) && ![undefined, placed.get(k.address)].includes(above(k))
+          ? { ...k, parent: null } : k);
       }
       // A kept sub-agent (one with a pane) is in agents() too: where a tree shows
       // it, it gets no row of its own, unless it's pinned.

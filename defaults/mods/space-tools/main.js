@@ -44,6 +44,7 @@ export default class SpaceTools extends View {
   init(_props, cx) {
     this.focus = cx.focus_handle();
     this.focus.focus();
+    this.at = 0;
     // Names of groups seen before, to label a filter whose group is gone for now.
     try { this.labels = JSON.parse(localStorage.getItem("group.labels") ?? "{}") ?? {}; } catch { this.labels = {}; }
   }
@@ -53,36 +54,45 @@ export default class SpaceTools extends View {
     const space = all.find(s => s.id === id);
     const ready = new Set(machines().filter(m => m.layout === "ready").map(m => m.name));
     const close = () => closeOverlay(props().overlay);
-    const groups = catalog(all);
-    return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup")
+    const groups = catalog(all).map(group => ({ ...group, joinable: group.members.some(s => ready.has(s.machine)) }));
+    const join = group => { close(); run("space.group_join", { id, group: group.id }); };
+    const create = () => {
+      close();
+      openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: { title: "new SpaceGroup", value: "", hint: "shared by its spaces on every machine", command: { name: "space.group_create", args: { id } } } });
+    };
+    // What ↑/↓ step through: each group that can be joined, then Create.
+    const actions = space ? [...groups.filter(g => g.joinable).map(g => ({ key: g.id, run: () => join(g) })), { key: "create", run: create }] : [];
+    this.at = Math.min(this.at, Math.max(0, actions.length - 1));
+    const selected = actions[this.at]?.key;
+    return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup", (e, cx) => {
+      if (e.key === "up" || e.key === "down") this.at = (this.at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length);
+      else if (e.key === "enter") actions[this.at]?.run();
+      else return;
+      cx.stop_propagation();
+      cx.notify();
+    })
       .when(!space, el => el.child(div().px(8).py(8).text_color(t.dim).child("This space is gone.")))
       .when(Boolean(space), el => el
         .child(div().px(8).pt(4).pb(6).flex_none().text_size(11.5).text_color(t.dim).child(member(space)))
         .child(v_flex().id("space-tools-groups").min_h(0).max_h(320).overflow_y_scrollbar().mode("hover")
-          .children(groups.map(group => {
-            const joinable = group.members.some(s => ready.has(s.machine));
-            const current = space.space_group?.id === group.id;
-            return v_flex().id(`group-${group.id}`).flex_none().px(8).py(6).gap(2).rounded(7)
-              .when(joinable, row => row.cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => { close(); run("space.group_join", { id, group: group.id }); }))
-              .when(!joinable, row => row.opacity(0.5))
-              .child(h_flex().gap(8).items_center()
-                .child(div().flex_1().min_w(0).truncate().font_medium().child(group.name))
-                .when(current, row => row.child(svg("mods/workspace-chrome/check.svg").size(13).flex_none()))
-                .when(!joinable, row => row.child(div().flex_none().text_size(11).text_color(t.dim).child("offline"))))
-              .children(group.members.map(s => div().truncate().text_size(11.5).text_color(t.dim).child(member(s))));
-          })))
+          .children(groups.map(group => v_flex().id(`group-${group.id}`).flex_none().px(8).py(6).gap(2).rounded(7)
+            .when(selected === group.id, row => row.bg(t.selected))
+            .when(group.joinable, row => row.cursor_pointer().hover(s => s.bg(t.hover)).on_click(() => join(group)))
+            .when(!group.joinable, row => row.opacity(0.5))
+            .child(h_flex().gap(8).items_center()
+              .child(div().flex_1().min_w(0).truncate().font_medium().child(group.name))
+              .when(space.space_group?.id === group.id, row => row.child(svg("mods/workspace-chrome/check.svg").size(13).flex_none()))
+              .when(!group.joinable, row => row.child(div().flex_none().text_size(11).text_color(t.dim).child("offline"))))
+            .children(group.members.map(s => div().truncate().text_size(11.5).text_color(t.dim).child(member(s)))))))
         .child(h_flex().pt(12).px(8).gap(8).flex_none()
-          .child(this.button(t, "space-tools-create", "Create SpaceGroup…", () => {
-            close();
-            openOverlay({ mod: "prompt", kind: "dialog", width: 380, props: { title: "new SpaceGroup", value: "", hint: "shared by its spaces on every machine", command: { name: "space.group_create", args: { id } } } });
-          }))
+          .child(this.button(t, "space-tools-create", "Create SpaceGroup…", create).when(selected === "create", b => b.border_color(t.accent)))
           .child(this.button(t, "space-tools-cancel", "Cancel", close))));
   }
 
-  frame(t, title) {
+  frame(t, title, onKey) {
     return v_flex().id("space-tools").track_focus(this.focus).w_full().min_h(0).p(12).bg(t.popover).text_color(t.foreground).text_size(12.8)
       .on_key_down((e, cx) => {
-        if (e.key !== "escape") return;
+        if (e.key !== "escape") return onKey?.(e, cx);
         closeOverlay(props().overlay);
         cx.stop_propagation();
       })
@@ -143,8 +153,11 @@ export default class SpaceTools extends View {
         .child(section("Space names"))
         .children(names.map(n => this.row(t, `visible-name-${n}`, n, !hidden.names.includes(n), () => this.toggle("names", n))))
         .when(groups.length + gone.length > 0, el => el.child(section("SpaceGroups")))
-        .children([...groups, ...gone.map(id => ({ id, name: this.labels[id] ?? "Unavailable SpaceGroup" }))]
-          .map(g => this.row(t, `visible-group-${g.id}`, g.name, !hidden.groups.includes(g.id), () => this.toggle("groups", g.id)))))
+        .children([...groups, ...gone.map(id => ({ id, name: this.labels[id] ?? "Unavailable SpaceGroup", members: [] }))]
+          // Two groups may share a name: then each says where its spaces are.
+          .map((g, _i, all) => this.row(t, `visible-group-${g.id}`,
+            all.some(o => o.id !== g.id && o.name === g.name) && g.members.length ? `${g.name} (${g.members.map(member).join("; ")})` : g.name,
+            !hidden.groups.includes(g.id), () => this.toggle("groups", g.id)))))
       .child(h_flex().pt(12).px(8).gap(8).flex_none().flex_wrap()
         .child(this.button(t, "space-tools-all", "Show all", () => setShared("list.visibility", { machines: [], names: [], groups: [] })))
         .children(panels.map(([id, label]) => this.button(t, `space-tools-${id}`, label, () => this.showPanel(id)))));
