@@ -73,7 +73,8 @@ export default class SpaceTools extends View {
     }
     return this.frame(t, space?.space_group ? "Change SpaceGroup" : "Add to SpaceGroup", (e, cx) => {
       if (e.key === "up" || e.key === "down") this.selected = actions[(at + (e.key === "down" ? 1 : actions.length - 1)) % Math.max(1, actions.length)]?.key;
-      else if (e.key === "enter") actions[at]?.run();
+      // Not before a move has been drawn: Enter acts on what is on screen.
+      else if (e.key === "enter") { if (this.selected === selected) actions[at]?.run(); }
       else return;
       cx.stop_propagation();
       cx.notify();
