@@ -82,17 +82,23 @@ export function toggleFold(panel) {
   run("layout.resize", { id: panel, px: FOLDED_HEIGHT });
 }
 
-// Run when a folded list's heading is drawn. The divider beside it still drags: pulled
-// open it unfolds there, and a short pull snaps back. A duplicated layout takes its
-// own copy of the span, so a copy of that copy has it too.
-export function tendFold(root, panel) {
-  const node = splitPanel(root, panel);
-  if (!node || !findNode(node, `${panel}-rows`).hidden) return;
-  const source = root.cloned_from?.name;
-  if (source && !shared(foldKey(panel))) {
+// A duplicated layout takes its own copy of the folded spans, so a copy of that copy
+// has them too. Run from the footer, which stays when the lists are hidden.
+export function keepFoldSpans(root) {
+  const source = root?.cloned_from?.name;
+  if (!source) return;
+  for (const panel of ["spaces", "agents"]) {
+    if (shared(foldKey(panel))) continue;
     const saved = shared(foldKey(panel, source));
     if (saved) setShared(foldKey(panel), saved);
   }
+}
+
+// Run when a folded list's heading is drawn. The divider beside it still drags: pulled
+// open it unfolds there, and a short pull snaps back.
+export function tendFold(root, panel) {
+  const node = splitPanel(root, panel);
+  if (!node || !findNode(node, `${panel}-rows`).hidden) return;
   const height = node.size?.px;
   if (height > FOLDED_HEIGHT + 8) run("layout.show", { id: `${panel}-rows` });
   else if (height !== undefined && height !== FOLDED_HEIGHT) run("layout.resize", { id: panel, px: FOLDED_HEIGHT });

@@ -4,7 +4,7 @@ import { agents, checking, keys, layout, openOverlay, panes, props, run, spaces,
 import { AgentList, groupedBySpace } from "./agents.js";
 import { SidebarMenu, formatShortcut, icon } from "./menus.js";
 import { SpaceList } from "./spaces.js";
-import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold, tendFold } from "./sidebar.js";
+import { SIDEBAR, DEFAULT_SIDEBAR_WIDTH, expanded, findNode, sidebarMode, rememberWidth, toggleSidebar, splitPanel, panelGone, toggleFold, tendFold, keepFoldSpans } from "./sidebar.js";
 import { visibility, hiddenTerminals } from "./visibility.js";
 
 export default class SheetSide extends View {
@@ -201,6 +201,7 @@ export default class SheetSide extends View {
     const narrow = !expanded(width);
     if (this.part === "top") rememberWidth(root, node);
     if (this.part === "spaces-head" || this.part === "agents-head") tendFold(root, this.part.slice(0, -"-head".length));
+    if (this.part === "foot") keepFoldSpans(root);
     switch (this.part) {
       case "top": return this.top(t, narrow, window()?.platform === "macos", width);
       case "foot": return this.footer(t, narrow);
