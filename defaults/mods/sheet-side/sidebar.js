@@ -72,9 +72,7 @@ export function toggleFold(panel) {
   if (!node) return;
   const rows = { id: `${panel}-rows` };
   if (findNode(node, rows.id).hidden) {
-    // A duplicated layout starts from the one it was cloned from.
-    const source = layout()?.cloned_from?.name;
-    const saved = shared(foldKey(panel)) ?? (source ? shared(foldKey(panel, source)) : null);
+    const saved = shared(foldKey(panel));
     run("layout.show", rows);
     run("layout.resize", { id: panel, ...(typeof saved?.px === "number" ? { px: saved.px } : { weight: saved?.weight ?? 1 }) });
     return;
@@ -84,8 +82,18 @@ export function toggleFold(panel) {
   run("layout.resize", { id: panel, px: FOLDED_HEIGHT });
 }
 
-// The divider can still be dragged beside a folded list: pulled open, it unfolds there.
-export function unfoldIfDragged(root, panel) {
+// Run when a folded list's heading is drawn. The divider beside it still drags: pulled
+// open it unfolds there, and a short pull snaps back. A duplicated layout takes its
+// own copy of the span, so a copy of that copy has it too.
+export function tendFold(root, panel) {
   const node = splitPanel(root, panel);
-  if (node && findNode(node, `${panel}-rows`).hidden && node.size?.px > FOLDED_HEIGHT + 8) run("layout.show", { id: `${panel}-rows` });
+  if (!node || !findNode(node, `${panel}-rows`).hidden) return;
+  const source = root.cloned_from?.name;
+  if (source && !shared(foldKey(panel))) {
+    const saved = shared(foldKey(panel, source));
+    if (saved) setShared(foldKey(panel), saved);
+  }
+  const height = node.size?.px;
+  if (height > FOLDED_HEIGHT + 8) run("layout.show", { id: `${panel}-rows` });
+  else if (height !== undefined && height !== FOLDED_HEIGHT) run("layout.resize", { id: panel, px: FOLDED_HEIGHT });
 }
